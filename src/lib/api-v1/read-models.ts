@@ -247,7 +247,8 @@ export async function getBundleSource(id: string): Promise<BundleSource> {
 export function normalizeMediaPath(path: string): string | null {
   if (
     !path
-    || path.length > 1024
+    || Buffer.byteLength(path, "utf8") > 1024
+    || path.split("/").length > 16
     || path.startsWith("/")
     || path.includes("\\")
     || path.includes("\0")

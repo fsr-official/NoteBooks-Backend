@@ -51,7 +51,7 @@ export async function readJson(key: string): Promise<unknown | null> {
 export async function readCachedBytes(sha256: string): Promise<Uint8Array | null> {
   try {
     const value = await getRedisClient().get<unknown>(`${CACHE_PREFIX}${sha256}`);
-    if (typeof value !== "string" || value.length > 45 * 1024 * 1024) return null;
+    if (typeof value !== "string" || value.length > 70 * 1024 * 1024) return null;
     return new Uint8Array(Buffer.from(value, "base64"));
   } catch {
     return null;

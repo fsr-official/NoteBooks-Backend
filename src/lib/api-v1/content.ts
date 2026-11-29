@@ -5,7 +5,7 @@ import type { GitHubSource } from "./types";
 
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 export function sha256(bytes: Uint8Array): string {
