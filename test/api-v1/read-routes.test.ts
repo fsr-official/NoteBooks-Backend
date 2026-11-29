@@ -11,11 +11,13 @@ import { GET as getNoteRoute, runtime as noteRuntime } from "@/app/api/v1/notes/
 const redisState = vi.hoisted(() => ({
   values: new Map<string, unknown>(),
   failingKeys: new Set<string>(),
+  getCalls: [] as string[],
 }));
 
 vi.mock("@upstash/redis", () => ({
   Redis: class {
     async get(key: string): Promise<unknown> {
+      redisState.getCalls.push(key);
       if (redisState.failingKeys.has(key)) throw new Error("deterministic Redis failure");
       return redisState.values.get(key) ?? null;
     }
@@ -216,6 +218,12 @@ async function callMedia(path: string, request?: Request): Promise<Response> {
   });
 }
 
+function rawTargetRequest(target: string): Request {
+  const request = new Request("https://backend.test/");
+  Object.defineProperty(request, "url", { value: `https://backend.test${target}` });
+  return request;
+}
+
 function installBody(source: GitHubSource, body: Uint8Array): string {
   const url = sourceUrl(source);
   upstreamBodies.set(url, body);
@@ -257,6 +265,7 @@ function seedMedia(path: string, bytes: Uint8Array): void {
 beforeEach(() => {
   redisState.values.clear();
   redisState.failingKeys.clear();
+  redisState.getCalls.length = 0;
   upstreamBodies.clear();
   vi.stubEnv("KV_REST_API_URL", "http://localhost:8079");
   vi.stubEnv("KV_REST_API_TOKEN", "test-token-only");
@@ -450,6 +459,18 @@ describe("public v1 read routes", () => {
     for (const path of invalidPaths) {
       await expectError(await callMedia(path), 400, "BAD_REQUEST");
     }
+  });
+
+  it.each([
+    ["/api/v1/media/media%2Fsample.png", "media/sample.png"],
+    ["/api/v1/media/media/%2e%2e/private.png", "media/../private.png"],
+  ])("rejects raw media request target %s before Redis or upstream access", async (target, path) => {
+    const request = rawTargetRequest(target);
+    expect(request.url).toBe(`https://backend.test${target}`);
+
+    await expectError(await callMedia(path, request), 400, "BAD_REQUEST");
+    expect(redisState.getCalls).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("rejects media paths with more than 16 segments", async () => {
