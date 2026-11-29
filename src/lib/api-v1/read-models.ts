@@ -17,7 +17,7 @@ const BUNDLES_KEY = "notebooks:backend:api:v1:bundles";
 const MEDIA_KEY = "notebooks:backend:api:v1:media";
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const PUBLIC_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const OWNER_REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const KINDS = new Set<CatalogKind>(["subject", "chapter", "note", "media", "bundle"]);
 
@@ -58,7 +58,7 @@ function parseCatalogEntry(value: unknown): CatalogEntry | null {
   if (
     !entry
     || typeof entry.id !== "string"
-    || entry.id.length > 128
+    || !PUBLIC_ID_PATTERN.test(entry.id)
     || typeof entry.title !== "string"
     || entry.title.length < 1
     || entry.title.length > 256
@@ -69,9 +69,9 @@ function parseCatalogEntry(value: unknown): CatalogEntry | null {
     || !SHA256_PATTERN.test(entry.contentSha256)
   ) return null;
   if (entry.parentId !== undefined && entry.parentId !== null
-      && (typeof entry.parentId !== "string" || entry.parentId.length > 128)) return null;
+      && (typeof entry.parentId !== "string" || !PUBLIC_ID_PATTERN.test(entry.parentId))) return null;
   if (entry.bundleId !== undefined && entry.bundleId !== null
-      && (typeof entry.bundleId !== "string" || entry.bundleId.length > 128)) return null;
+      && (typeof entry.bundleId !== "string" || !PUBLIC_ID_PATTERN.test(entry.bundleId))) return null;
   return {
     id: entry.id,
     title: entry.title,
@@ -207,7 +207,7 @@ export async function getCatalogIndex(): Promise<CatalogIndex> {
 }
 
 export async function getNoteSource(id: string): Promise<NoteSource> {
-  if (!ID_PATTERN.test(id)) throw new ApiFailure(400, "BAD_REQUEST", "The note identifier is invalid.");
+  if (!PUBLIC_ID_PATTERN.test(id)) throw new ApiFailure(400, "BAD_REQUEST", "The note identifier is invalid.");
   const catalogEntry = (await getCatalogIndex()).items.find((entry) => entry.id === id);
   if (!catalogEntry || (catalogEntry.kind !== "note" && catalogEntry.kind !== "chapter")) {
     throw new ApiFailure(404, "NOT_FOUND", "The requested note was not found.");
@@ -225,7 +225,7 @@ export async function getNoteSource(id: string): Promise<NoteSource> {
 }
 
 export async function getBundleSource(id: string): Promise<BundleSource> {
-  if (!ID_PATTERN.test(id)) throw new ApiFailure(400, "BAD_REQUEST", "The bundle identifier is invalid.");
+  if (!PUBLIC_ID_PATTERN.test(id)) throw new ApiFailure(400, "BAD_REQUEST", "The bundle identifier is invalid.");
   const catalogEntries = (await getCatalogIndex()).items;
   const catalogEntry = catalogEntries.find((entry) => entry.kind === "bundle" && entry.id === id);
   const linkedEntry = catalogEntries.find((entry) => entry.bundleId === id);
