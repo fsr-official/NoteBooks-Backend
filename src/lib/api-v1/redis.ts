@@ -1,0 +1,78 @@
+import { Redis } from "@upstash/redis";
+import { ApiFailure } from "./errors";
+
+const CACHE_PREFIX = "notebooks:backend:api:v1:verified-content:";
+let redisClient: Redis | null = null;
+
+function getRedisClient(): Redis {
+  const urlValue = process.env.KV_REST_API_URL?.trim();
+  const token = process.env.KV_REST_API_TOKEN?.trim();
+  if (!urlValue || !token) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is unavailable.");
+  }
+
+  let url: URL;
+  try {
+    url = new URL(urlValue);
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is unavailable.");
+  }
+  const localHost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (
+    (url.protocol !== "https:" && !(localHost && url.protocol === "http:"))
+    || (!localHost && !url.hostname.endsWith(".upstash.io"))
+  ) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is unavailable.");
+  }
+
+  redisClient ??= new Redis({ url: url.toString(), token });
+  return redisClient;
+}
+
+export async function readJson(key: string): Promise<unknown | null> {
+  try {
+    const value = await getRedisClient().get<unknown>(key);
+    if (value === null) return null;
+    if (typeof value !== "string") return value;
+    if (value.length > 32 * 1024 * 1024) {
+      throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is too large.");
+    }
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is malformed.");
+    }
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is unavailable.");
+  }
+}
+
+export async function readCachedBytes(sha256: string): Promise<Uint8Array | null> {
+  try {
+    const value = await getRedisClient().get<unknown>(`${CACHE_PREFIX}${sha256}`);
+    if (typeof value !== "string" || value.length > 45 * 1024 * 1024) return null;
+    return new Uint8Array(Buffer.from(value, "base64"));
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheVerifiedBytes(sha256: string, bytes: Uint8Array): Promise<void> {
+  try {
+    await getRedisClient().set(`${CACHE_PREFIX}${sha256}`, Buffer.from(bytes).toString("base64"), {
+      ex: 60 * 60 * 24,
+    });
+  } catch {
+    // A verified upstream response remains usable when the cache is unavailable.
+  }
+}
+
+export async function checkRedisReady(): Promise<void> {
+  try {
+    await getRedisClient().ping();
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The content index is unavailable.");
+  }
+}
