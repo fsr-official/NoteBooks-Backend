@@ -293,6 +293,15 @@ describe("API client authentication", () => {
       success,
     );
     expect(changedTarget.status).toBe(401);
+
+    const changedPath = await withClientAuthentication(
+      new Request("https://backend.test/api/v1/other?limit=1", {
+        headers: signedGet.headers,
+      }),
+      ["read:catalog"],
+      success,
+    );
+    expect(changedPath.status).toBe(401);
   });
 
   it("rejects a revoked signing key and invalid signatures", async () => {
