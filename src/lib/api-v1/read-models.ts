@@ -58,12 +58,14 @@ function parseCatalogEntry(value: unknown): CatalogEntry | null {
   if (
     !entry
     || typeof entry.id !== "string"
-    || !PUBLIC_ID_PATTERN.test(entry.id)
     || typeof entry.title !== "string"
     || entry.title.length < 1
     || entry.title.length > 256
     || typeof entry.kind !== "string"
     || !KINDS.has(entry.kind as CatalogKind)
+    || (entry.kind === "media"
+      ? normalizeMediaPath(entry.id) === null
+      : !PUBLIC_ID_PATTERN.test(entry.id))
     || !validDate(entry.updatedAt)
     || typeof entry.contentSha256 !== "string"
     || !SHA256_PATTERN.test(entry.contentSha256)
