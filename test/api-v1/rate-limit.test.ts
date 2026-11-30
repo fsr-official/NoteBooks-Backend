@@ -51,19 +51,24 @@ function allowed() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("VERCEL", "1");
   rateLimitState.limit.mockResolvedValue(allowed());
   rateLimitState.configurations.length = 0;
   rateLimitState.algorithms.length = 0;
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
 
 describe("API rate limits", () => {
   it("limits both client and hashed source IP using token buckets", async () => {
     const request = new Request("https://backend.test/api/v1/catalog", {
-      headers: { "X-Forwarded-For": "203.0.113.9, 198.51.100.4" },
+      headers: {
+        "X-Vercel-Forwarded-For": "203.0.113.9",
+        "X-Forwarded-For": "198.51.100.4, 192.0.2.1",
+      },
     });
 
     await expect(enforceClientAndIpRateLimits(request, client)).resolves.toBeUndefined();
@@ -71,7 +76,7 @@ describe("API rate limits", () => {
     expect(rateLimitState.limit).toHaveBeenNthCalledWith(1, client.id);
     expect(rateLimitState.limit).toHaveBeenNthCalledWith(
       2,
-      createHash("sha256").update("198.51.100.4").digest("hex"),
+      createHash("sha256").update("203.0.113.9").digest("hex"),
     );
     expect(rateLimitState.configurations).toHaveLength(2);
     expect(rateLimitState.configurations.map(({ prefix }) => prefix)).toEqual([
@@ -82,6 +87,39 @@ describe("API rate limits", () => {
       [40, "30s", 8],
       [300, "60s", 60],
     ]);
+  });
+
+  it("uses a shared fallback bucket when the provider IP header is invalid", async () => {
+    const request = new Request("https://backend.test/api/v1/catalog", {
+      headers: {
+        "X-Vercel-Forwarded-For": "203.0.113.9, 192.0.2.1",
+        "X-Forwarded-For": "198.51.100.4",
+      },
+    });
+
+    await enforceClientAndIpRateLimits(request, client);
+
+    expect(rateLimitState.limit).toHaveBeenNthCalledWith(
+      2,
+      createHash("sha256").update("unknown").digest("hex"),
+    );
+  });
+
+  it("ignores caller-controlled forwarding headers outside the trusted Vercel ingress", async () => {
+    vi.stubEnv("VERCEL", "");
+    const request = new Request("https://backend.test/api/v1/catalog", {
+      headers: {
+        "X-Vercel-Forwarded-For": "203.0.113.9",
+        "X-Forwarded-For": "198.51.100.4",
+      },
+    });
+
+    await enforceClientAndIpRateLimits(request, client);
+
+    expect(rateLimitState.limit).toHaveBeenNthCalledWith(
+      2,
+      createHash("sha256").update("unknown").digest("hex"),
+    );
   });
 
   it("limits authenticated subjects separately", async () => {
