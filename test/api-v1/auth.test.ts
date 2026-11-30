@@ -155,6 +155,17 @@ describe("API client authentication", () => {
     expect(authState.recordAuthFailure).toHaveBeenCalledOnce();
   });
 
+  it("rejects a syntactically valid but unregistered client ID", async () => {
+    const response = await withClientAuthentication(
+      request("https://backend.test/api/v1/catalog", "unknown-client"),
+      ["read:catalog"],
+      success,
+    );
+
+    expect(response.status).toBe(401);
+    expect(authState.getRegisteredClient).toHaveBeenCalledWith("unknown-client");
+  });
+
   it("accepts a registered public client but does not treat its ID as a user credential", async () => {
     const response = await withClientAuthentication(
       request("https://backend.test/api/v1/catalog", publicClient.id, {
@@ -241,6 +252,47 @@ describe("API client authentication", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ body });
+  });
+
+  it("rejects a tampered body and signatures bound to a different method or target", async () => {
+    const timestamp = Math.floor(Date.now() / 1_000);
+    const body = "original signed body";
+    const signedBody = signedRequest(
+      randomBytes(16).toString("base64url"),
+      timestamp,
+      "POST",
+      body,
+    );
+    const tamperedBody = await withClientAuthentication(
+      new Request(signedBody.url, {
+        method: "POST",
+        headers: signedBody.headers,
+        body: "modified body",
+      }),
+      ["read:catalog"],
+      success,
+    );
+    expect(tamperedBody.status).toBe(401);
+
+    const signedGet = signedRequest(
+      randomBytes(16).toString("base64url"),
+      timestamp,
+    );
+    const changedMethod = await withClientAuthentication(
+      new Request(signedGet.url, { method: "POST", headers: signedGet.headers }),
+      ["read:catalog"],
+      success,
+    );
+    expect(changedMethod.status).toBe(401);
+
+    const changedTarget = await withClientAuthentication(
+      new Request("https://backend.test/api/v1/catalog?limit=2", {
+        headers: signedGet.headers,
+      }),
+      ["read:catalog"],
+      success,
+    );
+    expect(changedTarget.status).toBe(401);
   });
 
   it("rejects a revoked signing key and invalid signatures", async () => {
