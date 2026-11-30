@@ -59,7 +59,7 @@ export async function addSigningKeyToRevocationDenylist(
 ): Promise<void> {
   const key = `notebooks:backend:api:v1:auth:revoked-key:${clientId}:${keyId}`;
   try {
-    await getRedisClient().set(key, "1", { ex: 60 * 60 * 24 * 90 });
+    await getRedisClient().set(key, "1");
   } catch (error) {
     if (error instanceof ApiFailure) throw error;
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request authentication is unavailable.");

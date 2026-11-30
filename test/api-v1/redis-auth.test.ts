@@ -29,7 +29,7 @@ vi.mock("@upstash/redis", () => ({
 
 beforeEach(() => {
   vi.stubEnv("KV_REST_API_URL", "https://example.upstash.io");
-  vi.stubEnv("KV_REST_API_TOKEN", "synthetic-test-token");
+  vi.stubEnv("KV_REST_API_TOKEN", "test");
   redisState.set.mockResolvedValue("OK");
   redisState.get.mockResolvedValue(null);
   redisState.constructors.length = 0;
@@ -42,33 +42,32 @@ afterEach(() => {
 
 describe("Redis-backed request authentication state", () => {
   it("atomically reserves each request nonce for the replay window", async () => {
-    await expect(reserveRequestNonce("server-client", "key-1", "nonce_123456789012"))
+    await expect(reserveRequestNonce("server-client", "key-1", "nonce_aaaaaaaaaaaa"))
       .resolves.toBe(true);
 
     expect(redisState.set).toHaveBeenCalledWith(
-      "notebooks:backend:api:v1:auth:nonce:server-client:key-1:nonce_123456789012",
+      "notebooks:backend:api:v1:auth:nonce:server-client:key-1:nonce_aaaaaaaaaaaa",
       "1",
       { nx: true, ex: 600 },
     );
 
     redisState.set.mockResolvedValueOnce(null);
-    await expect(reserveRequestNonce("server-client", "key-1", "nonce_123456789012"))
+    await expect(reserveRequestNonce("server-client", "key-1", "nonce_aaaaaaaaaaaa"))
       .resolves.toBe(false);
     await isSigningKeyRevoked("server-client", "key-1");
 
     expect(redisState.constructors).toEqual([{
       url: "https://example.upstash.io/",
-      token: "synthetic-test-token",
+      token: "test",
     }]);
   });
 
-  it("stores signing-key revocations with a bounded TTL and reads the denylist", async () => {
+  it("stores signing-key revocations persistently and reads the denylist", async () => {
     await addSigningKeyToRevocationDenylist("server-client", "key-1");
 
     expect(redisState.set).toHaveBeenCalledWith(
       "notebooks:backend:api:v1:auth:revoked-key:server-client:key-1",
       "1",
-      { ex: 60 * 60 * 24 * 90 },
     );
 
     redisState.get.mockResolvedValueOnce("1");
@@ -79,7 +78,7 @@ describe("Redis-backed request authentication state", () => {
 
   it("fails closed when replay or revocation state cannot be checked", async () => {
     redisState.set.mockRejectedValueOnce(new Error("synthetic transport failure"));
-    await expect(reserveRequestNonce("server-client", "key-1", "nonce_123456789012"))
+    await expect(reserveRequestNonce("server-client", "key-1", "nonce_aaaaaaaaaaaa"))
       .rejects.toMatchObject({ status: 503, code: "SERVICE_UNAVAILABLE" });
 
     redisState.get.mockRejectedValueOnce(new Error("synthetic transport failure"));

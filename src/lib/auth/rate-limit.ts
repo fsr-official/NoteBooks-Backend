@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { Ratelimit } from "@upstash/ratelimit";
 import { ApiFailure } from "@/lib/api-v1/errors";
 import { getRedisClient } from "@/lib/api-v1/redis";
@@ -56,9 +57,11 @@ async function enforceLimit(
 }
 
 function sourceIpKey(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const sourceIp = forwarded?.split(",").map((value) => value.trim()).filter(Boolean).at(-1)
-    ?? "unknown";
+  // Outside Vercel's ingress, forwarded IP headers are caller-controlled.
+  const vercelClientIp = process.env.VERCEL === "1"
+    ? request.headers.get("x-vercel-forwarded-for")?.trim()
+    : undefined;
+  const sourceIp = vercelClientIp && isIP(vercelClientIp) ? vercelClientIp : "unknown";
   return createHash("sha256").update(sourceIp).digest("hex");
 }
 
