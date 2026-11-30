@@ -105,10 +105,13 @@ describe("API rate limits", () => {
     );
   });
 
-  it("ignores provider IP headers outside the trusted Vercel ingress", async () => {
+  it("ignores caller-controlled forwarding headers outside the trusted Vercel ingress", async () => {
     vi.stubEnv("VERCEL", "");
     const request = new Request("https://backend.test/api/v1/catalog", {
-      headers: { "X-Vercel-Forwarded-For": "203.0.113.9" },
+      headers: {
+        "X-Vercel-Forwarded-For": "203.0.113.9",
+        "X-Forwarded-For": "198.51.100.4",
+      },
     });
 
     await enforceClientAndIpRateLimits(request, client);
