@@ -8,6 +8,7 @@ import {
   getMediaSource,
   getNoteSource,
   mediaContentType,
+  PUBLIC_ID_PATTERN,
 } from "./read-models";
 import {
   IMMUTABLE_CACHE_CONTROL,
@@ -20,8 +21,6 @@ import type { BundleSource } from "./types";
 const MAX_CURSOR_LENGTH = 512;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
-const NOTE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-
 function parseLimit(url: URL): number {
   const values = url.searchParams.getAll("limit");
   if (values.length > 1) throw new ApiFailure(400, "BAD_REQUEST", "The page limit is invalid.");
@@ -101,7 +100,7 @@ export async function getCatalog(request: Request): Promise<Response> {
 export async function getNote(request: Request, id: string): Promise<Response> {
   return withApiErrors(async () => {
     validateConditionalHeader(request);
-    if (!NOTE_ID_PATTERN.test(id)) {
+    if (!PUBLIC_ID_PATTERN.test(id)) {
       throw new ApiFailure(400, "BAD_REQUEST", "The note identifier is invalid.");
     }
     const source = await getNoteSource(id);
@@ -149,7 +148,7 @@ function verifyBundleManifest(source: BundleSource): void {
 export async function getBundle(request: Request, id: string): Promise<Response> {
   return withApiErrors(async () => {
     validateConditionalHeader(request);
-    if (!NOTE_ID_PATTERN.test(id)) {
+    if (!PUBLIC_ID_PATTERN.test(id)) {
       throw new ApiFailure(400, "BAD_REQUEST", "The bundle identifier is invalid.");
     }
     const source = await getBundleSource(id);
