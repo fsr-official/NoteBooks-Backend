@@ -1,7 +1,13 @@
 import { getHealth } from "@/lib/api-v1/routes";
+import { handleCorsPreflight } from "@/lib/auth/cors";
+import { withPublicClient } from "@/lib/auth/public-route";
 
 export const runtime = "nodejs";
 
-export function GET(): Promise<Response> {
-  return getHealth();
+export function GET(request: Request): Promise<Response> {
+  return withPublicClient(request, [], () => getHealth());
+}
+
+export function OPTIONS(request: Request): Promise<Response> {
+  return handleCorsPreflight(request, ["GET"]);
 }

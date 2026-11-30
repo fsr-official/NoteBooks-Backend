@@ -13,6 +13,20 @@ const redisState = vi.hoisted(() => ({
   failingKeys: new Set<string>(),
   getCalls: [] as string[],
 }));
+const authState = vi.hoisted(() => ({
+  client: {
+    id: "site-public",
+    name: "Synthetic public client",
+    type: "first-party-public",
+    scopes: ["read:catalog", "read:notes", "read:media"],
+    rateLimit: { requests: 120, windowSeconds: 60, burst: 30 },
+    enabled: true,
+  },
+  getClient: vi.fn(),
+  enforceLimits: vi.fn(),
+  verifySignature: vi.fn(),
+  auditFailure: vi.fn(),
+}));
 
 vi.mock("@upstash/redis", () => ({
   Redis: class {
@@ -30,6 +44,24 @@ vi.mock("@upstash/redis", () => ({
       return "PONG";
     }
   },
+}));
+
+vi.mock("@/lib/auth/registry", () => ({
+  getRegisteredClient: authState.getClient,
+}));
+
+vi.mock("@/lib/auth/rate-limit", () => ({
+  enforceClientAndIpRateLimits: authState.enforceLimits,
+  enforceUserRateLimit: vi.fn(),
+}));
+
+vi.mock("@/lib/auth/request-signature", () => ({
+  verifyServerRequestSignature: authState.verifySignature,
+}));
+
+vi.mock("@/lib/auth/audit", () => ({
+  recordAuthFailure: authState.auditFailure,
+  writeAuditEvent: vi.fn(),
 }));
 
 const DEVELOPERS_COMMIT = "99f331b1813036b758bfe29ab6e0c452a6785245";
@@ -203,27 +235,33 @@ function expectError(response: Response, status: number, code: string): Promise<
 }
 
 async function callNote(id: string, request?: Request): Promise<Response> {
-  return getNoteRoute(request ?? new Request(`https://backend.test/api/v1/notes/${id}`), {
+  return getNoteRoute(request ?? clientRequest(`https://backend.test/api/v1/notes/${id}`), {
     params: Promise.resolve({ id }),
   });
 }
 
 async function callBundle(id: string, request?: Request): Promise<Response> {
-  return getBundleRoute(request ?? new Request(`https://backend.test/api/v1/bundles/${id}`), {
+  return getBundleRoute(request ?? clientRequest(`https://backend.test/api/v1/bundles/${id}`), {
     params: Promise.resolve({ id }),
   });
 }
 
 async function callMedia(path: string, request?: Request): Promise<Response> {
-  return getMediaRoute(request ?? new Request(`https://backend.test/api/v1/media/${path}`), {
+  return getMediaRoute(request ?? clientRequest(`https://backend.test/api/v1/media/${path}`), {
     params: Promise.resolve({ path: path.split("/") }),
   });
 }
 
 function rawTargetRequest(target: string): Request {
-  const request = new Request("https://backend.test/");
+  const request = clientRequest("https://backend.test/");
   Object.defineProperty(request, "url", { value: `https://backend.test${target}` });
   return request;
+}
+
+function clientRequest(url: string | URL, init: RequestInit = {}): Request {
+  const headers = new Headers(init.headers);
+  headers.set("X-Client-ID", "site-public");
+  return new Request(url, { ...init, headers });
 }
 
 function installBody(source: GitHubSource, body: Uint8Array): string {
@@ -269,8 +307,13 @@ beforeEach(() => {
   redisState.failingKeys.clear();
   redisState.getCalls.length = 0;
   upstreamBodies.clear();
+  authState.getClient.mockResolvedValue(authState.client);
+  authState.enforceLimits.mockResolvedValue(undefined);
+  authState.verifySignature.mockResolvedValue(undefined);
+  authState.auditFailure.mockResolvedValue(undefined);
   vi.stubEnv("KV_REST_API_URL", "http://localhost:8079");
   vi.stubEnv("KV_REST_API_TOKEN", "test-token-only");
+  vi.stubEnv("CORS_ALLOWED_ORIGINS", "https://reader.test");
   fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     const body = upstreamBodies.get(String(input));
     if (!body) return new Response(null, { status: 404 });
@@ -309,7 +352,7 @@ describe("public v1 read routes", () => {
     expect(catalogFixture.items.find((item) => item.kind === "chapter")?.id).toBe(noteFixture.id);
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex());
 
-    const fullResponse = await getCatalogRoute(new Request("https://backend.test/api/v1/catalog"));
+    const fullResponse = await getCatalogRoute(clientRequest("https://backend.test/api/v1/catalog"));
     expect(fullResponse.status).toBe(200);
     expect(fullResponse.headers.get("content-type")).toContain("application/json");
     const fullBody = await fullResponse.json();
@@ -319,14 +362,14 @@ describe("public v1 read routes", () => {
     );
 
     const first = await getCatalogRoute(
-      new Request("https://backend.test/api/v1/catalog?limit=1"),
+      clientRequest("https://backend.test/api/v1/catalog?limit=1"),
     );
     const firstPage = await first.json();
     expect(firstPage.items).toEqual([catalogFixture.items[0]]);
     expect(firstPage.page.limit).toBe(1);
     expect(typeof firstPage.page.nextCursor).toBe("string");
 
-    const second = await getCatalogRoute(new Request(
+    const second = await getCatalogRoute(clientRequest(
       `https://backend.test/api/v1/catalog?limit=1&cursor=${firstPage.page.nextCursor}`,
     ));
     const secondPage = await second.json();
@@ -345,17 +388,17 @@ describe("public v1 read routes", () => {
     ];
 
     for (const url of requests) {
-      await expectError(await getCatalogRoute(new Request(url)), 400, "BAD_REQUEST");
+      await expectError(await getCatalogRoute(clientRequest(url)), 400, "BAD_REQUEST");
     }
   });
 
   it("returns 304 with no body when the catalog ETag matches", async () => {
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex());
-    const initial = await getCatalogRoute(new Request("https://backend.test/api/v1/catalog"));
+    const initial = await getCatalogRoute(clientRequest("https://backend.test/api/v1/catalog"));
     const etag = initial.headers.get("etag");
     expect(etag).toBeTruthy();
 
-    const conditional = await getCatalogRoute(new Request("https://backend.test/api/v1/catalog", {
+    const conditional = await getCatalogRoute(clientRequest("https://backend.test/api/v1/catalog", {
       headers: { "If-None-Match": etag as string },
     }));
     expect(conditional.status).toBe(304);
@@ -375,7 +418,7 @@ describe("public v1 read routes", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const conditional = await callNote(noteFixture.id, new Request(
+    const conditional = await callNote(noteFixture.id, clientRequest(
       `https://backend.test/api/v1/notes/${noteFixture.id}`,
       { headers: { "If-None-Match": response.headers.get("etag") as string } },
     ));
@@ -396,7 +439,7 @@ describe("public v1 read routes", () => {
     }]));
 
     await expectError(
-      await getCatalogRoute(new Request("https://backend.test/api/v1/catalog")),
+      await getCatalogRoute(clientRequest("https://backend.test/api/v1/catalog")),
       503,
       "SERVICE_UNAVAILABLE",
     );
@@ -420,7 +463,7 @@ describe("public v1 read routes", () => {
     const document = await response.json();
     expect(document).toEqual(bundleFixture);
 
-    const conditional = await callBundle(bundleFixture.id, new Request(
+    const conditional = await callBundle(bundleFixture.id, clientRequest(
       `https://backend.test/api/v1/bundles/${bundleFixture.id}`,
       { headers: { "If-None-Match": response.headers.get("etag") as string } },
     ));
@@ -454,7 +497,7 @@ describe("public v1 read routes", () => {
     );
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
 
-    const conditional = await callMedia("media/sample-diagram.png", new Request(
+    const conditional = await callMedia("media/sample-diagram.png", clientRequest(
       "https://backend.test/api/v1/media/media/sample-diagram.png",
       { headers: { "If-None-Match": response.headers.get("etag") as string } },
     ));
@@ -534,7 +577,7 @@ describe("public v1 read routes", () => {
   it("maps Redis index failures to 503 and upstream failures to 502", async () => {
     redisState.failingKeys.add(REDIS_KEYS.catalog);
     await expectError(
-      await getCatalogRoute(new Request("https://backend.test/api/v1/catalog")),
+      await getCatalogRoute(clientRequest("https://backend.test/api/v1/catalog")),
       503,
       "SERVICE_UNAVAILABLE",
     );

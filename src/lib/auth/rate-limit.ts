@@ -1,0 +1,75 @@
+import "server-only";
+
+import { createHash } from "node:crypto";
+import { Ratelimit } from "@upstash/ratelimit";
+import { ApiFailure } from "@/lib/api-v1/errors";
+import { getRedisClient } from "@/lib/api-v1/redis";
+import type { ApiClientRecord, ClientRateLimit } from "./types";
+
+const IP_RATE_LIMIT: ClientRateLimit = {
+  requests: 300,
+  windowSeconds: 60,
+  burst: 60,
+};
+const USER_RATE_LIMIT: ClientRateLimit = {
+  requests: 120,
+  windowSeconds: 60,
+  burst: 30,
+};
+
+async function enforceLimit(
+  kind: "client" | "ip" | "user",
+  identifier: string,
+  config: ClientRateLimit,
+): Promise<void> {
+  let result;
+  try {
+    const limiter = new Ratelimit({
+      redis: getRedisClient(),
+      limiter: Ratelimit.tokenBucket(
+        config.requests,
+        `${config.windowSeconds}s`,
+        config.burst,
+      ),
+      prefix: `notebooks:backend:api:v1:rate:${kind}`,
+      timeout: 1_000,
+      ephemeralCache: false,
+    });
+    result = await limiter.limit(identifier);
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Rate limiting is unavailable.");
+  }
+
+  if (result.reason === "timeout") {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Rate limiting is unavailable.");
+  }
+  if (!result.success) {
+    const retryAfter = Math.max(1, Math.ceil((result.reset - Date.now()) / 1_000));
+    throw new ApiFailure(429, "RATE_LIMITED", "Too many requests.", {
+      "RateLimit-Limit": String(config.requests),
+      "RateLimit-Remaining": String(result.remaining),
+      "RateLimit-Reset": String(Math.ceil(result.reset / 1_000)),
+      "Retry-After": String(retryAfter),
+    });
+  }
+}
+
+function sourceIpKey(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for");
+  const sourceIp = forwarded?.split(",").map((value) => value.trim()).filter(Boolean).at(-1)
+    ?? "unknown";
+  return createHash("sha256").update(sourceIp).digest("hex");
+}
+
+export async function enforceClientAndIpRateLimits(
+  request: Request,
+  client: ApiClientRecord,
+): Promise<void> {
+  await enforceLimit("client", client.id, client.rateLimit);
+  await enforceLimit("ip", sourceIpKey(request), IP_RATE_LIMIT);
+}
+
+export async function enforceUserRateLimit(userId: string): Promise<void> {
+  await enforceLimit("user", userId, USER_RATE_LIMIT);
+}

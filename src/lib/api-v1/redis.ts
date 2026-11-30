@@ -4,7 +4,7 @@ import { ApiFailure } from "./errors";
 const CACHE_PREFIX = "notebooks:backend:api:v1:verified-content:";
 let redisClient: Redis | null = null;
 
-function getRedisClient(): Redis {
+export function getRedisClient(): Redis {
   const urlValue = process.env.KV_REST_API_URL?.trim();
   const token = process.env.KV_REST_API_TOKEN?.trim();
   if (!urlValue || !token) {
@@ -27,6 +27,43 @@ function getRedisClient(): Redis {
 
   redisClient ??= new Redis({ url: url.toString(), token });
   return redisClient;
+}
+
+export async function reserveRequestNonce(
+  clientId: string,
+  keyId: string,
+  nonce: string,
+): Promise<boolean> {
+  const key = `notebooks:backend:api:v1:auth:nonce:${clientId}:${keyId}:${nonce}`;
+  try {
+    return await getRedisClient().set(key, "1", { nx: true, ex: 600 }) === "OK";
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request authentication is unavailable.");
+  }
+}
+
+export async function isSigningKeyRevoked(clientId: string, keyId: string): Promise<boolean> {
+  const key = `notebooks:backend:api:v1:auth:revoked-key:${clientId}:${keyId}`;
+  try {
+    return (await getRedisClient().get<unknown>(key)) !== null;
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request authentication is unavailable.");
+  }
+}
+
+export async function addSigningKeyToRevocationDenylist(
+  clientId: string,
+  keyId: string,
+): Promise<void> {
+  const key = `notebooks:backend:api:v1:auth:revoked-key:${clientId}:${keyId}`;
+  try {
+    await getRedisClient().set(key, "1", { ex: 60 * 60 * 24 * 90 });
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request authentication is unavailable.");
+  }
 }
 
 export async function readJson(key: string): Promise<unknown | null> {

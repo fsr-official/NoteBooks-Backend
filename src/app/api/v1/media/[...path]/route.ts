@@ -1,5 +1,7 @@
 import { getMedia } from "@/lib/api-v1/routes";
 import { ApiFailure, withApiErrors } from "@/lib/api-v1/errors";
+import { handleCorsPreflight } from "@/lib/auth/cors";
+import { withPublicClient } from "@/lib/auth/public-route";
 
 export const runtime = "nodejs";
 
@@ -49,9 +51,13 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<Response> {
-  return withApiErrors(async () => {
+  return withPublicClient(request, ["read:media"], () => withApiErrors(async () => {
     validateRawMediaPath(request.url);
     const { path } = await context.params;
     return getMedia(request, path.join("/"));
-  });
+  }));
+}
+
+export function OPTIONS(request: Request): Promise<Response> {
+  return handleCorsPreflight(request, ["GET"]);
 }
