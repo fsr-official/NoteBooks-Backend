@@ -32,10 +32,10 @@ vi.mock("@upstash/redis", () => ({
   },
 }));
 
-const DEVELOPERS_COMMIT = "31e1373dde72f151eaf4ec20a856bbffb052fe92";
+const DEVELOPERS_COMMIT = "99f331b1813036b758bfe29ab6e0c452a6785245";
 const DEVELOPERS_API_ROOT = resolve(
   process.cwd(),
-  "../../NoteBooks-Developers.worktrees/20261129-1901-v26-electron-ae5794a-integration/src/api/v1",
+  "../../NoteBooks-Developers.worktrees/20261129-1901-v26-electron-ae5794a-integration-c-id-media-repair/src/api/v1",
 );
 const REDIS_KEYS = {
   catalog: "notebooks:backend:api:v1:catalog",
@@ -147,10 +147,12 @@ function catalogIndex(items: CatalogEntry[] = catalogFixture.items) {
   };
 }
 
-function noteEntry(id = "sample-note"): CatalogEntry {
-  const entry = catalogFixture.items.find((item) => item.kind === "chapter");
+function noteEntry(): CatalogEntry {
+  const entry = catalogFixture.items.find(
+    (item) => item.kind === "chapter" && item.id === noteFixture.id,
+  );
   if (!entry) throw new Error("Canonical catalog fixture has no chapter entry");
-  return { ...entry, id, contentSha256: noteFixture.contentSha256 };
+  return { ...entry, contentSha256: noteFixture.contentSha256 };
 }
 
 function noteSource(): GitHubSource & {
@@ -230,9 +232,9 @@ function installBody(source: GitHubSource, body: Uint8Array): string {
   return url;
 }
 
-function seedNote(id = "sample-note", entry = noteEntry(id), source = noteSource()): void {
-  redisState.values.set(REDIS_KEYS.catalog, catalogIndex([entry]));
-  redisState.values.set(REDIS_KEYS.notes, { [id]: source });
+function seedNote(source = noteSource()): void {
+  redisState.values.set(REDIS_KEYS.catalog, catalogIndex([noteEntry()]));
+  redisState.values.set(REDIS_KEYS.notes, { [noteFixture.id]: source });
   installBody(source, new TextEncoder().encode(noteFixture.content));
 }
 
@@ -303,6 +305,8 @@ describe("public v1 read routes", () => {
   });
 
   it("serves the pinned catalog fixture and paginates against its revision", async () => {
+    expect(noteFixture.id).toBe("sample-note");
+    expect(catalogFixture.items.find((item) => item.kind === "chapter")?.id).toBe(noteFixture.id);
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex());
 
     const fullResponse = await getCatalogRoute(new Request("https://backend.test/api/v1/catalog"));
@@ -361,18 +365,18 @@ describe("public v1 read routes", () => {
   it("returns the pinned note document, verifies its digest, and revalidates its ETag", async () => {
     seedNote();
 
-    const response = await callNote("sample-note");
+    const response = await callNote(noteFixture.id);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
     const document = await response.json();
-    expect(document).toEqual({ ...noteFixture, id: "sample-note" });
+    expect(document).toEqual(noteFixture);
     expect(response.headers.get("x-content-sha256")).toBe(
       createHash("sha256").update(JSON.stringify(document)).digest("hex"),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const conditional = await callNote("sample-note", new Request(
-      "https://backend.test/api/v1/notes/sample-note",
+    const conditional = await callNote(noteFixture.id, new Request(
+      `https://backend.test/api/v1/notes/${noteFixture.id}`,
       { headers: { "If-None-Match": response.headers.get("etag") as string } },
     ));
     expect(conditional.status).toBe(304);
@@ -385,13 +389,26 @@ describe("public v1 read routes", () => {
     await expectError(await callNote("not-in-catalog"), 404, "NOT_FOUND");
   });
 
+  it("rejects slash-bearing chapter IDs in the catalog", async () => {
+    redisState.values.set(REDIS_KEYS.catalog, catalogIndex([{
+      ...noteEntry(),
+      id: "sample-mathematics/chapter-one",
+    }]));
+
+    await expectError(
+      await getCatalogRoute(new Request("https://backend.test/api/v1/catalog")),
+      503,
+      "SERVICE_UNAVAILABLE",
+    );
+  });
+
   it("returns a 502 when upstream note bytes do not match the catalog digest", async () => {
     const source = noteSource();
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex([noteEntry()]));
-    redisState.values.set(REDIS_KEYS.notes, { "sample-note": source });
+    redisState.values.set(REDIS_KEYS.notes, { [noteFixture.id]: source });
     installBody(source, new TextEncoder().encode(`${noteFixture.content}tampered`));
 
-    await expectError(await callNote("sample-note"), 502, "UPSTREAM_UNVERIFIED");
+    await expectError(await callNote(noteFixture.id), 502, "UPSTREAM_UNVERIFIED");
   });
 
   it("returns the pinned immutable bundle and supports its contract ETag", async () => {
@@ -525,11 +542,11 @@ describe("public v1 read routes", () => {
     redisState.failingKeys.clear();
     const source = noteSource();
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex([noteEntry()]));
-    redisState.values.set(REDIS_KEYS.notes, { "sample-note": source });
+    redisState.values.set(REDIS_KEYS.notes, { [noteFixture.id]: source });
     fetchMock = vi.fn(async (): Promise<Response> => new Response("upstream unavailable", {
       status: 503,
     }));
     vi.stubGlobal("fetch", fetchMock);
-    await expectError(await callNote("sample-note"), 502, "UPSTREAM_UNVERIFIED");
+    await expectError(await callNote(noteFixture.id), 502, "UPSTREAM_UNVERIFIED");
   });
 });
