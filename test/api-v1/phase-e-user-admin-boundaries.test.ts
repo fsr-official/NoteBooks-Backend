@@ -4,9 +4,13 @@ import {
   createClient,
   listAudit,
   listErrors,
+  listUsage,
   putAdminFeatureFlags,
+  setClientControls,
 } from "@/lib/api-v1/admin";
 import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
+import { requireAdminBearer } from "@/lib/auth/authorization";
+import type { ApiClientRecord } from "@/lib/auth/types";
 
 const state = vi.hoisted(() => ({
   tables: new Map<string, Map<string, Record<string, unknown>>>(),
@@ -21,6 +25,7 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   authError: null as { status: number } | null,
   missingAuthUser: false,
+  verifiedUserId: "2eb1df06-4b79-4b66-a240-826f73fda8a9",
 }));
 
 vi.mock("@/lib/auth/supabase-clients", () => ({
@@ -89,6 +94,15 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
 
 vi.mock("@/lib/auth/audit", () => ({
   writeAuditEvent: state.audit,
+  recordAuthFailure: vi.fn(async () => undefined),
+}));
+
+vi.mock("@/lib/auth/supabase-auth", () => ({
+  verifySupabaseJwt: vi.fn(async () => ({ sub: state.verifiedUserId })),
+}));
+
+vi.mock("@/lib/auth/rate-limit", () => ({
+  enforceUserRateLimit: vi.fn(async () => undefined),
 }));
 
 const USER_A = "2eb1df06-4b79-4b66-a240-826f73fda8a9";
@@ -113,9 +127,12 @@ beforeEach(() => {
   state.rpc.mockResolvedValue({ data: null, error: null });
   state.authError = null;
   state.missingAuthUser = false;
+  state.verifiedUserId = USER_A;
+  vi.stubEnv("ADMIN_USER_IDS", USER_A);
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
 
@@ -242,6 +259,32 @@ describe("Phase E user-data ownership and preconditions", () => {
 });
 
 describe("Phase E admin and telemetry boundaries", () => {
+  it("requires admin scope and an allowlisted verified bearer subject", async () => {
+    const request = new Request("https://backend.test/api/v1/admin/clients", {
+      headers: { authorization: "Bearer synthetic.jwt.token" },
+    });
+    const adminClient: ApiClientRecord = {
+      id: "server-admin",
+      name: "Synthetic admin",
+      type: "first-party-server",
+      scopes: ["admin:*"],
+      rateLimit: { requests: 120, windowSeconds: 60, burst: 30 },
+      enabled: true,
+    };
+
+    await expect(requireAdminBearer(request, {
+      ...adminClient,
+      scopes: ["user:data"],
+    })).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+    vi.stubEnv("ADMIN_USER_IDS", USER_B);
+    await expect(requireAdminBearer(request, adminClient))
+      .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+    vi.stubEnv("ADMIN_USER_IDS", USER_A);
+    await expect(requireAdminBearer(request, adminClient)).resolves.toEqual({ id: USER_A });
+  });
+
   it("rejects admin scope on public clients before calling the registry RPC", async () => {
     const request = new Request("https://backend.test/api/v1/admin/clients", {
       method: "POST",
@@ -256,6 +299,54 @@ describe("Phase E admin and telemetry boundaries", () => {
     await expect(createClient(request, USER_A))
       .rejects.toMatchObject({ status: 422, code: "VALIDATION_FAILED" });
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it("audits client disable, rate-limit changes, and explicit re-enable without restoring revoked keys", async () => {
+    state.tables.set("api_clients", new Map([["singleton", {
+      id: "desktop-client",
+      name: "Desktop client",
+      type: "first-party-server",
+      scopes: ["read:catalog"],
+      rate_limit_requests: 120,
+      rate_limit_window_seconds: 60,
+      rate_limit_burst: 30,
+      enabled: true,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      last_seen_at: null,
+    }]]));
+    state.tables.set("api_client_keys", new Map([["key-1", {
+      key_id: "key-1",
+      status: "revoked",
+    }]]));
+    state.rpc.mockResolvedValue({ data: [], error: null });
+    const disabled = await setClientControls(jsonRequest({
+      enabled: false,
+      rateLimit: { requests: 80, windowSeconds: 60, burst: 20 },
+    }), "desktop-client", USER_A);
+
+    expect(disabled.status).toBe(200);
+    await expect(disabled.json()).resolves.toMatchObject({
+      status: "disabled",
+      rateLimit: { requests: 80, windowSeconds: 60, burst: 20 },
+    });
+    expect(state.audit.mock.calls.map(([event]) => event.eventType)).toEqual([
+      "client.disabled",
+      "rate-limit.updated",
+    ]);
+
+    const enabled = await setClientControls(jsonRequest({
+      enabled: true,
+      rateLimit: { requests: 80, windowSeconds: 60, burst: 20 },
+    }), "desktop-client", USER_A);
+    expect(enabled.status).toBe(200);
+    await expect(enabled.json()).resolves.toMatchObject({ status: "active" });
+    expect(state.audit.mock.calls.map(([event]) => event.eventType)).toEqual([
+      "client.disabled",
+      "rate-limit.updated",
+      "client.enabled",
+    ]);
+    expect(state.tables.get("api_client_keys")?.get("key-1")?.status).toBe("revoked");
   });
 
   it("records only bounded telemetry fields, never request bodies or IP headers", async () => {
@@ -288,6 +379,59 @@ describe("Phase E admin and telemetry boundaries", () => {
     expect(storedArguments).not.toContain("do not persist this");
     expect(storedArguments).not.toContain("203.0.113.42");
     expect(storedArguments).not.toContain("Invalid input");
+  });
+
+  it("paginates bounded usage telemetry from stored client aggregates", async () => {
+    const from = new Date(Date.now() - 60 * 60 * 1_000).toISOString();
+    const to = new Date(Date.now() - 1_000).toISOString();
+    state.rpc
+      .mockResolvedValueOnce({
+        data: [
+          { client_id: "client-alpha", request_count: 7, error_count: 2, status_counts: { "200": 5, "422": 2 } },
+          { client_id: "client-bravo", request_count: 3, error_count: 0, status_counts: { "200": 3 } },
+        ],
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: [
+          { client_id: "client-bravo", request_count: 3, error_count: 0, status_counts: { "200": 3 } },
+        ],
+        error: null,
+      });
+
+    const first = await listUsage(new Request(
+      `https://backend.test/api/v1/admin/usage?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=1`,
+    ));
+    const firstPayload = await first.json();
+    expect(firstPayload.items).toEqual([{
+      clientId: "client-alpha",
+      windowStart: from,
+      windowEnd: to,
+      requestCount: 7,
+      errorCount: 2,
+      statusCounts: { "200": 5, "422": 2 },
+    }]);
+    expect(firstPayload.page.nextCursor).toEqual(expect.any(String));
+
+    const second = await listUsage(new Request(
+      `https://backend.test/api/v1/admin/usage?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=1&cursor=${encodeURIComponent(firstPayload.page.nextCursor)}`,
+    ));
+    await expect(second.json()).resolves.toMatchObject({
+      items: [{ clientId: "client-bravo", requestCount: 3, errorCount: 0 }],
+      page: { nextCursor: null, limit: 1 },
+    });
+    expect(state.rpc).toHaveBeenNthCalledWith(1, "get_api_usage_page", {
+      p_from: from,
+      p_to: to,
+      p_after_client_id: null,
+      p_limit: 2,
+    });
+    expect(state.rpc).toHaveBeenNthCalledWith(2, "get_api_usage_page", {
+      p_from: from,
+      p_to: to,
+      p_after_client_id: "client-alpha",
+      p_limit: 2,
+    });
   });
 
   it("uses timestamp plus identifier cursors for newest-first error pages", async () => {
