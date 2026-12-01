@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   authUser: null as Record<string, unknown> | null,
   userId: "2eb1df06-4b79-4b66-a240-826f73fda8a9",
   duplicateAccountId: false,
+  duplicateGithubIdentity: false,
   insertFailure: null as string | null,
 }));
 
@@ -122,6 +123,10 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
         }
         if (table === "accounts" && state.duplicateAccountId
           && typeof values.account_id === "string") {
+          return { data: null, error: { code: "23505" } };
+        }
+        if (table === "accounts" && state.duplicateGithubIdentity
+          && typeof values.github_user_id === "string") {
           return { data: null, error: { code: "23505" } };
         }
         if (index < 0) return { data: null, error: null };
@@ -260,6 +265,7 @@ beforeEach(() => {
   state.authUser = null;
   state.userId = ACCOUNT_A;
   state.duplicateAccountId = false;
+  state.duplicateGithubIdentity = false;
   state.insertFailure = null;
   vi.stubEnv("VERCEL", "");
   vi.stubEnv("CORS_ALLOWED_ORIGINS", "https://reader.test");
@@ -476,6 +482,12 @@ describe("Phase F account and chat API operations", () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3, must-revalidate");
+    expect(state.redis.zrange).toHaveBeenCalledWith(
+      "notebooks:chat:v1:global:messages",
+      0,
+      49,
+      { rev: true },
+    );
     const body = await response.json() as { messages: Array<Record<string, unknown>> };
     expect(body.messages).toEqual([{
       seq: 4,
@@ -498,6 +510,23 @@ describe("Phase F account and chat API operations", () => {
       );
       expect(invalid.status).toBe(expectedStatus);
     }
+
+    await getChatMessages(
+      clientRequest("https://backend.test/api/v1/chat/global/messages?after=42"),
+      { params: Promise.resolve({ room: "global" }) },
+    );
+    expect(state.redis.zrange).toHaveBeenLastCalledWith(
+      "notebooks:chat:v1:global:messages",
+      43,
+      "+inf",
+      { byScore: true, offset: 0, count: 50 },
+    );
+    const callsBeforeMaxCursor = state.redis.zrange.mock.calls.length;
+    await getChatMessages(
+      clientRequest(`https://backend.test/api/v1/chat/global/messages?after=${Number.MAX_SAFE_INTEGER}`),
+      { params: Promise.resolve({ room: "global" }) },
+    );
+    expect(state.redis.zrange).toHaveBeenCalledTimes(callsBeforeMaxCursor);
   });
 
   it("posts normalized authenticated chat messages with cooldown and bounded Redis retention", async () => {
@@ -768,6 +797,16 @@ describe("Phase F account and chat API operations", () => {
       { session_id: SESSION_ID, auth_user_id: ACCOUNT_A },
     ]);
     expect(state.tables.get("accounts")?.[0]?.github_user_id).toBe("verified-github-123");
+
+    state.duplicateGithubIdentity = true;
+    const githubConflict = await postSession(jsonRequest(
+      "https://backend.test/api/v1/me/session",
+      "POST",
+      { sessionId: "037c7378-ef80-4df2-af56-951bf1fe9886" },
+      { token: true },
+    ));
+    expect(githubConflict.status).toBe(409);
+    state.duplicateGithubIdentity = false;
 
     state.tables.set("account_sessions", [{ session_id: SESSION_ID, auth_user_id: ACCOUNT_B }]);
     const conflict = await postSession(jsonRequest(
