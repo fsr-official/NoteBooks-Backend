@@ -7,6 +7,10 @@ import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
 const PRIVATE_CACHE = "private, no-store";
 const PROGRESS_BODY_LIMIT = 64 * 1024;
 const SETTINGS_BODY_LIMIT = 16 * 1024;
+const ACCOUNT_BODY_LIMIT = 64 * 1024;
+const ACCOUNT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,31}$/;
+const GENERATED_ACCOUNT_ID_PATTERN = /^user-[0-9a-f]{12}$/;
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ETAG_PATTERN = /^"[\x21\x23-\x7e]*"$/;
 const ETAG_LIST_PATTERN = /^(?:\*|(?:W\/)?"[\x21\x23-\x7e]*")(?:\s*,\s*(?:W\/)?"[\x21\x23-\x7e]*")*$/;
 
@@ -15,6 +19,17 @@ type StateRow = {
   user_id: string;
   value: unknown;
   revision: string;
+};
+type AccountRow = {
+  auth_user_id: string;
+  account_id: string;
+  user_name: string;
+  github_user_id: string | null;
+  github_username: string | null;
+};
+type AccountIdentity = {
+  accountId: string;
+  userName: string;
 };
 
 type Progress = {
@@ -223,6 +238,313 @@ function privateJson(
       ...(etag ? { ETag: etag } : {}),
     },
   });
+}
+
+function privateApiJson(value: unknown): Response {
+  return Response.json(value, {
+    headers: {
+      "Cache-Control": PRIVATE_CACHE,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function accountUnavailable(): ApiFailure {
+  return new ApiFailure(401, "UNAUTHENTICATED", "The authenticated account is unavailable.");
+}
+
+function accountFrom(value: unknown, authUserId: string): AccountRow {
+  if (!isRecord(value)
+    || value.auth_user_id !== authUserId
+    || typeof value.account_id !== "string"
+    || !ACCOUNT_ID_PATTERN.test(value.account_id)
+    || typeof value.user_name !== "string"
+    || [...value.user_name.trim()].length < 1
+    || [...value.user_name].length > 40
+    || !(value.github_user_id === null
+      || (typeof value.github_user_id === "string" && value.github_user_id.length <= 128))
+    || !(value.github_username === null
+      || (typeof value.github_username === "string" && [...value.github_username].length <= 39))) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  return value as unknown as AccountRow;
+}
+
+async function loadAccount(authUserId: string): Promise<AccountRow> {
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("accounts")
+      .select("auth_user_id,account_id,user_name,github_user_id,github_username")
+      .eq("auth_user_id", authUserId)
+      .maybeSingle();
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.data === null) throw accountUnavailable();
+  return accountFrom(result.data, authUserId);
+}
+
+export async function getAccountIdentity(authUserId: string): Promise<AccountIdentity> {
+  const account = await loadAccount(authUserId);
+  return { accountId: account.account_id, userName: account.user_name };
+}
+
+export async function patchMyProfile(request: Request, authUserId: string): Promise<Response> {
+  const payload = await readJsonBody(request, ACCOUNT_BODY_LIMIT);
+  if (!isRecord(payload)
+    || !exactKeys(payload, [], ["accountId", "userName"])
+    || Object.keys(payload).length === 0) {
+    throw validationFailure();
+  }
+
+  const account = await loadAccount(authUserId);
+  const changes: Record<string, string> = {};
+
+  if (Object.hasOwn(payload, "accountId")) {
+    if (typeof payload.accountId !== "string" || !ACCOUNT_ID_PATTERN.test(payload.accountId)) {
+      throw validationFailure();
+    }
+    if (payload.accountId !== account.account_id) {
+      if (!GENERATED_ACCOUNT_ID_PATTERN.test(account.account_id)) {
+        throw new ApiFailure(409, "CONFLICT", "A custom account ID cannot be changed.");
+      }
+      changes.account_id = payload.accountId;
+    }
+  }
+
+  if (Object.hasOwn(payload, "userName")) {
+    if (typeof payload.userName !== "string"
+      || [...payload.userName].length < 1
+      || [...payload.userName].length > 40) {
+      throw validationFailure();
+    }
+    const userName = payload.userName.trim();
+    if ([...userName].length < 1 || [...userName].length > 40) {
+      throw validationFailure();
+    }
+    if (userName !== account.user_name) changes.user_name = userName;
+  }
+
+  if (Object.keys(changes).length === 0) {
+    return privateApiJson({ accountId: account.account_id, userName: account.user_name });
+  }
+
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("accounts")
+      .update(changes)
+      .eq("auth_user_id", authUserId)
+      .select("auth_user_id,account_id,user_name,github_user_id,github_username")
+      .maybeSingle();
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.error?.code === "23505" || result.error?.code === "P0001") {
+    throw new ApiFailure(409, "CONFLICT", "The account profile conflicts with an existing profile.");
+  }
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.data === null) throw accountUnavailable();
+  const updated = accountFrom(result.data, authUserId);
+  return privateApiJson({ accountId: updated.account_id, userName: updated.user_name });
+}
+
+async function sessionOwner(sessionId: string): Promise<string | null> {
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("account_sessions")
+      .select("auth_user_id")
+      .eq("session_id", sessionId)
+      .maybeSingle();
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account session data is unavailable.");
+  }
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account session data is unavailable.");
+  }
+  if (result.data === null) return null;
+  if (!isRecord(result.data) || typeof result.data.auth_user_id !== "string") {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account session data is unavailable.");
+  }
+  return result.data.auth_user_id;
+}
+
+function verifiedGithubIdentity(user: unknown): { githubUserId: string; githubUsername: string | null } | null {
+  if (!isRecord(user) || !Array.isArray(user.identities)) return null;
+  const identity = user.identities.find((item) => isRecord(item) && item.provider === "github");
+  if (!isRecord(identity)
+    || typeof identity.id !== "string"
+    || identity.id.length < 1
+    || identity.id.length > 128) {
+    return null;
+  }
+
+  const identityData = isRecord(identity.identity_data) ? identity.identity_data : {};
+  const username = [
+    identityData.user_name,
+    identityData.preferred_username,
+    identityData.username,
+    identityData.login,
+  ].find((candidate): candidate is string => (
+    typeof candidate === "string"
+    && [...candidate].length >= 1
+    && [...candidate].length <= 39
+  )) ?? null;
+
+  return { githubUserId: identity.id, githubUsername: username };
+}
+
+async function updateGithubIdentity(
+  authUserId: string,
+  identity: { githubUserId: string; githubUsername: string | null },
+): Promise<AccountRow> {
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("accounts")
+      .update({
+        github_user_id: identity.githubUserId,
+        github_username: identity.githubUsername,
+      })
+      .eq("auth_user_id", authUserId)
+      .select("auth_user_id,account_id,user_name,github_user_id,github_username")
+      .maybeSingle();
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.error?.code === "23505") {
+    throw new ApiFailure(409, "CONFLICT", "The GitHub identity is already linked to another account.");
+  }
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (result.data === null) throw accountUnavailable();
+  return accountFrom(result.data, authUserId);
+}
+
+async function bindSession(sessionId: string, authUserId: string): Promise<void> {
+  const owner = await sessionOwner(sessionId);
+  if (owner !== null) {
+    if (owner !== authUserId) {
+      throw new ApiFailure(409, "CONFLICT", "The application session is already bound to another account.");
+    }
+    return;
+  }
+
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("account_sessions")
+      .insert({ session_id: sessionId, auth_user_id: authUserId });
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account session data is unavailable.");
+  }
+  if (result.error?.code === "23505") {
+    const racedOwner = await sessionOwner(sessionId);
+    if (racedOwner === authUserId) return;
+    if (racedOwner !== null) {
+      throw new ApiFailure(409, "CONFLICT", "The application session is already bound to another account.");
+    }
+  }
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account session data is unavailable.");
+  }
+}
+
+export async function postMySession(request: Request, authUserId: string): Promise<Response> {
+  const payload = await readJsonBody(request, ACCOUNT_BODY_LIMIT);
+  if (!isRecord(payload)
+    || !exactKeys(payload, ["sessionId"])
+    || typeof payload.sessionId !== "string"
+    || !SESSION_ID_PATTERN.test(payload.sessionId)) {
+    throw validationFailure();
+  }
+
+  const existingOwner = await sessionOwner(payload.sessionId);
+  if (existingOwner !== null && existingOwner !== authUserId) {
+    throw new ApiFailure(409, "CONFLICT", "The application session is already bound to another account.");
+  }
+
+  let authResult;
+  try {
+    authResult = await getSupabaseServiceClient().auth.admin.getUserById(authUserId);
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (authResult.error?.status === 404) throw accountUnavailable();
+  if (authResult.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+  if (!authResult.data?.user) throw accountUnavailable();
+  if (authResult.data.user.id !== authUserId) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Account data is unavailable.");
+  }
+
+  let account = await loadAccount(authUserId);
+  const githubIdentity = verifiedGithubIdentity(authResult.data.user);
+  if (githubIdentity) account = await updateGithubIdentity(authUserId, githubIdentity);
+  await bindSession(payload.sessionId, authUserId);
+
+  return privateApiJson({
+    authUserId,
+    userId: account.account_id,
+    userName: account.user_name,
+    githubUserId: account.github_user_id,
+    githubUsername: account.github_username,
+    needsSetup: GENERATED_ACCOUNT_ID_PATTERN.test(account.account_id),
+  });
+}
+
+function safeCounter(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value !== "string" || !/^(?:0|[1-9]\d*)$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+export async function getMyAiUsage(authUserId: string): Promise<Response> {
+  const account = await loadAccount(authUserId);
+  let result;
+  try {
+    result = await getSupabaseServiceClient().rpc("get_ai_usage_summary", {
+      p_account_id: account.account_id,
+    });
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "AI usage data is unavailable.");
+  }
+  if (result.error
+    || !Array.isArray(result.data)
+    || result.data.length !== 1
+    || !isRecord(result.data[0])) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "AI usage data is unavailable.");
+  }
+
+  const fields = [
+    "month_requests",
+    "month_prompt_tokens",
+    "month_completion_tokens",
+    "all_time_requests",
+    "all_time_prompt_tokens",
+    "all_time_completion_tokens",
+  ] as const;
+  const summary: Record<string, number> = {};
+  for (const field of fields) {
+    const counter = safeCounter(result.data[0][field]);
+    if (counter === null) {
+      throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "AI usage data is unavailable.");
+    }
+    summary[field] = counter;
+  }
+  return privateApiJson(summary);
 }
 
 async function readState(userId: string, kind: UserStateKind): Promise<StateRow | null> {
