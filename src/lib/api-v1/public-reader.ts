@@ -426,11 +426,10 @@ async function streamVerifiedSpool(spool: { path: string }): Promise<ReadableStr
   const source = Readable.toWeb(createReadStream(spool.path)) as ReadableStream<Uint8Array>;
   const reader = source.getReader();
   const directory = dirname(spool.path);
-  let cleaned = false;
-  const cleanup = async () => {
-    if (cleaned) return;
-    cleaned = true;
-    await rm(directory, { recursive: true, force: true });
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = () => {
+    cleanupPromise ??= rm(directory, { recursive: true, force: true });
+    return cleanupPromise;
   };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
