@@ -163,6 +163,33 @@ function errorCode(body: unknown): string | undefined {
     : undefined;
 }
 
+function chunkedOverflowResponse(limit: number, contentType: string): {
+  response: Response;
+  wasCancelled: () => boolean;
+} {
+  const chunkSize = 1024 * 1024;
+  let sent = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent > limit) return;
+      const size = Math.min(chunkSize, limit + 1 - sent);
+      controller.enqueue(new Uint8Array(size));
+      sent += size;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { "content-type": contentType },
+    }),
+    wasCancelled: () => cancelled,
+  };
+}
+
 beforeEach(() => {
   state.cache.clear();
   state.client.scopes = ["read:notes"];
@@ -362,6 +389,46 @@ describe("GET /api/v1/chapter-bundles/{id}", () => {
     const options = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(options.signal).toBeInstanceOf(AbortSignal);
   });
+
+  it("aborts a stalled upstream fetch when the configured timeout fires", async () => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(
+      () => nativeTimeout(1),
+    );
+    fetchMock.mockImplementationOnce(async () => jsonResponse(manifest));
+    fetchMock.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!(signal instanceof AbortSignal)) {
+        reject(new Error("Missing request timeout signal"));
+        return;
+      }
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+
+    const response = await chapterRequest(CHAPTER_ID);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: { code: "UPSTREAM_UNVERIFIED" } });
+    expect(timeoutSpy).toHaveBeenCalledWith(15_000);
+    const options = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect((options.signal as AbortSignal).aborted).toBe(true);
+    expect((options.signal as AbortSignal).reason).toMatchObject({ name: "TimeoutError" });
+  });
+
+  it("rejects a chunked body that exceeds the bundle limit without Content-Length", async () => {
+    setJson(`${DEVELOPERS_BASE}/build/manifest.json`, manifest);
+    const chunked = chunkedOverflowResponse(10 * 1024 * 1024, "application/json");
+    upstream.set(`${DEVELOPERS_BASE}/build/${CHAPTER_ID}.json`, () => chunked.response);
+    const response = await chapterRequest(CHAPTER_ID);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ error: { code: "PAYLOAD_TOO_LARGE" } });
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(chunked.wasCancelled()).toBe(true);
+  });
 });
 
 describe("GET /api/v1/desmos/{kind}", () => {
@@ -504,5 +571,47 @@ describe("GET /api/v1/desmos/{kind}", () => {
     expect(timeoutSpy).toHaveBeenCalledWith(10_000);
     const options = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(options.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("aborts a stalled Desmos fetch when the configured timeout fires", async () => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(
+      () => nativeTimeout(1),
+    );
+    const url = new URL("/api/v1.11.4/calculator.js", "https://www.desmos.com");
+    url.searchParams.set("apiKey", DESMOS_SECRET);
+    fetchMock.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!(signal instanceof AbortSignal)) {
+        reject(new Error("Missing request timeout signal"));
+        return;
+      }
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+
+    const response = await desmosRequest("2d");
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: { code: "UPSTREAM_UNVERIFIED" } });
+    expect(timeoutSpy).toHaveBeenCalledWith(10_000);
+    const options = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect((options.signal as AbortSignal).aborted).toBe(true);
+    expect((options.signal as AbortSignal).reason).toMatchObject({ name: "TimeoutError" });
+  });
+
+  it("rejects a chunked Desmos script that exceeds its limit without Content-Length", async () => {
+    const url = new URL("/api/v1.11.4/calculator.js", "https://www.desmos.com");
+    url.searchParams.set("apiKey", DESMOS_SECRET);
+    const chunked = chunkedOverflowResponse(5 * 1024 * 1024, "application/javascript");
+    upstream.set(url.toString(), () => chunked.response);
+    const response = await desmosRequest("2d");
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ error: { code: "PAYLOAD_TOO_LARGE" } });
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(chunked.wasCancelled()).toBe(true);
   });
 });
