@@ -1,15 +1,34 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { POST as postAiChat } from "@/app/api/v1/ai/chat/route";
+import {
+  OPTIONS as aiChatOptions,
+  POST as postAiChat,
+} from "@/app/api/v1/ai/chat/route";
 import {
   GET as getChatMessages,
+  OPTIONS as chatMessagesOptions,
   POST as postChatMessage,
 } from "@/app/api/v1/chat/[room]/messages/route";
-import { POST as postAuthRateLimit } from "@/app/api/v1/auth/rate-limit/route";
-import { PATCH as patchProfile } from "@/app/api/v1/me/profile/route";
-import { POST as postSession } from "@/app/api/v1/me/session/route";
-import { GET as getAiUsage } from "@/app/api/v1/me/ai-usage/route";
-import { POST as postEmailVerification } from "@/app/api/v1/me/email-change/verification/route";
+import {
+  OPTIONS as authRateLimitOptions,
+  POST as postAuthRateLimit,
+} from "@/app/api/v1/auth/rate-limit/route";
+import {
+  OPTIONS as profileOptions,
+  PATCH as patchProfile,
+} from "@/app/api/v1/me/profile/route";
+import {
+  OPTIONS as sessionOptions,
+  POST as postSession,
+} from "@/app/api/v1/me/session/route";
+import {
+  GET as getAiUsage,
+  OPTIONS as aiUsageOptions,
+} from "@/app/api/v1/me/ai-usage/route";
+import {
+  OPTIONS as emailVerificationOptions,
+  POST as postEmailVerification,
+} from "@/app/api/v1/me/email-change/verification/route";
 
 const state = vi.hoisted(() => ({
   client: {
@@ -297,6 +316,168 @@ afterEach(() => {
 });
 
 describe("Phase F account and chat API operations", () => {
+  it("answers each route group's CORS preflight without bypassing client authentication", async () => {
+    const groups = [
+      {
+        path: "/api/v1/ai/chat",
+        method: "POST",
+        allowed: ["POST"],
+        options: aiChatOptions,
+        invoke: (request: Request) => postAiChat(request),
+        body: aiPayload(),
+      },
+      {
+        path: "/api/v1/chat/global/messages",
+        method: "GET",
+        allowed: ["GET", "POST"],
+        options: chatMessagesOptions,
+        invoke: (request: Request) => getChatMessages(
+          request,
+          { params: Promise.resolve({ room: "global" }) },
+        ),
+      },
+      {
+        path: "/api/v1/auth/rate-limit",
+        method: "POST",
+        allowed: ["POST"],
+        options: authRateLimitOptions,
+        invoke: (request: Request) => postAuthRateLimit(request),
+        body: { action: "password-login" },
+      },
+      {
+        path: "/api/v1/me/profile",
+        method: "PATCH",
+        allowed: ["PATCH"],
+        options: profileOptions,
+        invoke: (request: Request) => patchProfile(request),
+        body: { userName: "Unauthenticated" },
+      },
+      {
+        path: "/api/v1/me/session",
+        method: "POST",
+        allowed: ["POST"],
+        options: sessionOptions,
+        invoke: (request: Request) => postSession(request),
+        body: { sessionId: SESSION_ID },
+      },
+      {
+        path: "/api/v1/me/ai-usage",
+        method: "GET",
+        allowed: ["GET"],
+        options: aiUsageOptions,
+        invoke: (request: Request) => getAiUsage(request),
+      },
+      {
+        path: "/api/v1/me/email-change/verification",
+        method: "POST",
+        allowed: ["POST"],
+        options: emailVerificationOptions,
+        invoke: (request: Request) => postEmailVerification(request),
+        body: { captchaToken: "synthetic-captcha" },
+      },
+    ] as const;
+
+    for (const group of groups) {
+      const preflight = await group.options(new Request(`https://backend.test${group.path}`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://reader.test",
+          "access-control-request-method": group.method,
+          "access-control-request-headers": "authorization, content-type, x-client-id",
+        },
+      }));
+      expect(preflight.status, `${group.path} preflight`).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("https://reader.test");
+      expect(preflight.headers.get("access-control-allow-methods")?.split(",").map((value) => value.trim()))
+        .toEqual([...group.allowed, "OPTIONS"]);
+      const allowedHeaders = preflight.headers.get("access-control-allow-headers")?.toLowerCase();
+      expect(allowedHeaders).toContain("authorization");
+      expect(allowedHeaders).toContain("content-type");
+      expect(allowedHeaders).toContain("x-client-id");
+
+      const headers = new Headers({ origin: "https://reader.test" });
+      if ("body" in group) headers.set("content-type", "application/json");
+      const actual = await group.invoke(new Request(`https://backend.test${group.path}`, {
+        method: group.method,
+        headers,
+        ...("body" in group ? { body: JSON.stringify(group.body) } : {}),
+      }));
+      expect(actual.status, `${group.path} actual request`).toBe(401);
+      expect(actual.headers.get("access-control-allow-origin")).toBe("https://reader.test");
+      await expect(actual.json()).resolves.toMatchObject({
+        error: { code: "UNAUTHENTICATED" },
+      });
+    }
+
+    const bearerProtectedActuals = [
+      {
+        path: "/api/v1/ai/chat",
+        method: "POST",
+        expectedStatus: 403,
+        invoke: (request: Request) => postAiChat(request),
+        body: aiPayload({ tier: "high" }),
+      },
+      {
+        path: "/api/v1/chat/global/messages",
+        method: "POST",
+        invoke: (request: Request) => postChatMessage(
+          request,
+          { params: Promise.resolve({ room: "global" }) },
+        ),
+        body: { text: "No bearer" },
+      },
+      {
+        path: "/api/v1/me/profile",
+        method: "PATCH",
+        invoke: (request: Request) => patchProfile(request),
+        body: { userName: "No bearer" },
+      },
+      {
+        path: "/api/v1/me/session",
+        method: "POST",
+        invoke: (request: Request) => postSession(request),
+        body: { sessionId: SESSION_ID },
+      },
+      {
+        path: "/api/v1/me/ai-usage",
+        method: "GET",
+        invoke: (request: Request) => getAiUsage(request),
+      },
+      {
+        path: "/api/v1/me/email-change/verification",
+        method: "POST",
+        invoke: (request: Request) => postEmailVerification(request),
+        body: { captchaToken: "synthetic-captcha" },
+      },
+    ] as const;
+    for (const item of bearerProtectedActuals) {
+      const headers = new Headers({
+        origin: "https://reader.test",
+        "x-client-id": "site-public",
+      });
+      if ("body" in item) headers.set("content-type", "application/json");
+      const actual = await item.invoke(new Request(`https://backend.test${item.path}`, {
+        method: item.method,
+        headers,
+        ...("body" in item ? { body: JSON.stringify(item.body) } : {}),
+      }));
+      expect(actual.status, `${item.path} bearer requirement`).toBe(
+        "expectedStatus" in item ? item.expectedStatus : 401,
+      );
+      expect(actual.headers.get("access-control-allow-origin")).toBe("https://reader.test");
+    }
+
+    const rejectedHeader = await aiChatOptions(new Request("https://backend.test/api/v1/ai/chat", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://reader.test",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "x-not-allowed",
+      },
+    }));
+    expect(rejectedHeader.status).toBe(403);
+  });
+
   it("allows anonymous low-tier AI and applies strict required fields, default tier, and no-store", async () => {
     const response = await postAiChat(jsonRequest(
       "https://backend.test/api/v1/ai/chat",
@@ -443,6 +624,76 @@ describe("Phase F account and chat API operations", () => {
     expect(failureText).not.toContain(GROQ_SECRET);
     expect(failureText).not.toContain("synthetic-private-prompt");
     expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the next Groq model after a provider 5xx", async () => {
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response("private provider error", {
+      status: 503,
+    }));
+    const response = await postAiChat(jsonRequest(
+      "https://backend.test/api/v1/ai/chat",
+      "POST",
+      aiPayload(),
+    ));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ answer: "A synthetic answer" });
+    const providerCalls = vi.mocked(fetch).mock.calls.filter(([url]) => (
+      String(url) === "https://api.groq.com/openai/v1/chat/completions"
+    ));
+    expect(providerCalls).toHaveLength(2);
+    expect(providerCalls.map(([, init]) => JSON.parse(String(init?.body)).model)).toEqual([
+      "llama-3.1-8b-instant",
+      "openai/gpt-oss-20b",
+    ]);
+  });
+
+  it("records Groq 429 state, excludes that key, and retries with another configured key/model", async () => {
+    vi.stubEnv("GROQ_API_KEY_SCIENCE", "synthetic-secondary-groq-secret");
+    state.rpc.mockImplementation(async (name: string) => {
+      if (name === "get_active_ai_provider_key_slots") {
+        return { data: [{ key_slot: "main" }, { key_slot: "science" }], error: null };
+      }
+      if (name === "get_ai_usage_summary") {
+        return {
+          data: [{
+            month_requests: "3",
+            month_prompt_tokens: "30",
+            month_completion_tokens: "40",
+            all_time_requests: "8",
+            all_time_prompt_tokens: "80",
+            all_time_completion_tokens: "90",
+          }],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response("private rate detail", {
+      status: 429,
+      headers: { "retry-after": "9" },
+    }));
+    const response = await postAiChat(jsonRequest(
+      "https://backend.test/api/v1/ai/chat",
+      "POST",
+      aiPayload(),
+    ));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ answer: "A synthetic answer" });
+    const providerCalls = vi.mocked(fetch).mock.calls.filter(([url]) => (
+      String(url) === "https://api.groq.com/openai/v1/chat/completions"
+    ));
+    expect(providerCalls).toHaveLength(2);
+    expect(new Headers(providerCalls[0]?.[1]?.headers).get("authorization"))
+      .toBe(`Bearer ${GROQ_SECRET}`);
+    expect(new Headers(providerCalls[1]?.[1]?.headers).get("authorization"))
+      .toBe("Bearer synthetic-secondary-groq-secret");
+    expect(JSON.parse(String(providerCalls[1]?.[1]?.body)).model).toBe("openai/gpt-oss-20b");
+    expect(state.rpc).toHaveBeenCalledWith("record_ai_provider_key_rate_limit", {
+      p_key_slot: "main",
+      p_retry_after_seconds: 9,
+    });
   });
 
   it("honors the trusted Vercel IP and rejects unauthenticated requests missing required scopes", async () => {
