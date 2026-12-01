@@ -1,5 +1,6 @@
 import { ApiFailure } from "./errors";
 import { readJson } from "./redis";
+import { isSemVer } from "./semver";
 import type {
   BundleManifestEntry,
   BundleSource,
@@ -105,8 +106,7 @@ function parseCatalogIndex(value: unknown): CatalogIndex | null {
     !flags
     || typeof flags.mdxEnabled !== "boolean"
     || typeof flags.mdxStyledRendering !== "boolean"
-    || typeof flags.minimumClientVersion !== "string"
-    || !/^\d+\.\d+\.\d+$/.test(flags.minimumClientVersion)
+    || !isSemVer(flags.minimumClientVersion)
   ) return null;
 
   return {

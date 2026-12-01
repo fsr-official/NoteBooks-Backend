@@ -388,6 +388,27 @@ describe("public v1 read routes", () => {
     expect(secondPage.page.nextCursor).toBeNull();
   });
 
+  it("accepts contract-valid prerelease minimum versions in cached catalog read models", async () => {
+    const flags = {
+      ...catalogFixture.flags,
+      minimumClientVersion: "3.1.0-rc.1",
+    };
+    redisState.values.set(REDIS_KEYS.catalog, {
+      ...catalogIndex(),
+      flags,
+    });
+    featureFlagState.getPublicFeatureFlags.mockResolvedValue(flags);
+
+    const response = await getCatalogRoute(
+      clientRequest("https://backend.test/api/v1/catalog"),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      flags: { minimumClientVersion: "3.1.0-rc.1" },
+    });
+  });
+
   it("rejects malformed or stale catalog pagination inputs", async () => {
     redisState.values.set(REDIS_KEYS.catalog, catalogIndex());
     const requests = [

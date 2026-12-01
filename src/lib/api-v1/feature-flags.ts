@@ -1,7 +1,9 @@
 import "server-only";
 
 import { ApiFailure } from "./errors";
+import { isSemVer } from "./semver";
 import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
+export { isSemVer } from "./semver";
 
 export type FeatureFlags = {
   mdxEnabled: boolean;
@@ -10,14 +12,6 @@ export type FeatureFlags = {
   updatedAt: string;
   updatedBy: string;
 };
-
-const SEMVER_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/;
-
-export function isSemVer(value: unknown): value is string {
-  return typeof value === "string"
-    && value.length <= 64
-    && SEMVER_PATTERN.test(value);
-}
 
 function parseFlags(value: unknown): FeatureFlags {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
