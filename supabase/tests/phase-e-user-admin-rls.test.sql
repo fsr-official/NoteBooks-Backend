@@ -1,6 +1,6 @@
 begin;
 
-select plan(57);
+select plan(68);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.api_user_progress'::regclass),
@@ -382,6 +382,99 @@ select ok(
     where request_id = 'dddddddd-dddd-4ddd-bddd-dddddddddddd'
   ),
   'telemetry writes remove error data older than 90 days'
+);
+
+insert into public.api_usage_events (client_id, occurred_at, status)
+values
+  ('cleanup-phase-e-older-than-82', now() - interval '83 days', 200),
+  ('cleanup-phase-e-recent-81', now() - interval '81 days', 200);
+insert into public.api_error_events (
+  request_id, occurred_at, code, status, operation_id, client_id
+) values
+  ('cccccccc-cccc-4ccc-accc-ccccccccccc1', now() - interval '83 days', 'SERVICE_UNAVAILABLE', 503, 'getCatalog', null),
+  ('cccccccc-cccc-4ccc-accc-ccccccccccc2', now() - interval '81 days', 'SERVICE_UNAVAILABLE', 503, 'getCatalog', null);
+
+select public.cleanup_api_telemetry();
+select ok(
+  not exists (
+    select 1 from public.api_usage_events
+    where client_id = 'cleanup-phase-e-older-than-82'
+  ),
+  'scheduled cleanup physically removes usage telemetry older than 82 days'
+);
+select ok(
+  exists (
+    select 1 from public.api_usage_events
+    where client_id = 'cleanup-phase-e-recent-81'
+  ),
+  'scheduled cleanup retains recent usage telemetry'
+);
+select ok(
+  not exists (
+    select 1 from public.api_error_events
+    where request_id = 'cccccccc-cccc-4ccc-accc-ccccccccccc1'
+  ),
+  'scheduled cleanup physically removes error telemetry older than 82 days'
+);
+select ok(
+  exists (
+    select 1 from public.api_error_events
+    where request_id = 'cccccccc-cccc-4ccc-accc-ccccccccccc2'
+  ),
+  'scheduled cleanup retains recent error telemetry'
+);
+
+select is(
+  (select count(*) from cron.job where jobname = 'phase-e-telemetry-retention'),
+  1::bigint,
+  'exactly one telemetry retention cron job is registered'
+);
+select is(
+  (select schedule from cron.job where jobname = 'phase-e-telemetry-retention'),
+  '0 0 * * *',
+  'telemetry retention cron job runs daily at midnight'
+);
+select is(
+  (select command from cron.job where jobname = 'phase-e-telemetry-retention'),
+  'select public.cleanup_api_telemetry();',
+  'telemetry retention cron job invokes the cleanup function'
+);
+select ok(
+  not exists (
+    select 1
+    from pg_catalog.pg_proc p
+    cross join lateral pg_catalog.aclexplode(
+      coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+    ) privilege
+    where p.oid = 'public.cleanup_api_telemetry()'::regprocedure
+      and privilege.grantee = 0
+      and privilege.privilege_type = 'EXECUTE'
+  ),
+  'PUBLIC cannot execute the telemetry cleanup function'
+);
+select ok(
+  not has_function_privilege(
+    'anon',
+    'public.cleanup_api_telemetry()',
+    'EXECUTE'
+  ),
+  'anon cannot execute the telemetry cleanup function'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'public.cleanup_api_telemetry()',
+    'EXECUTE'
+  ),
+  'authenticated cannot execute the telemetry cleanup function'
+);
+select ok(
+  not has_function_privilege(
+    'service_role',
+    'public.cleanup_api_telemetry()',
+    'EXECUTE'
+  ),
+  'service_role cannot execute the telemetry cleanup function'
 );
 
 select * from finish();
