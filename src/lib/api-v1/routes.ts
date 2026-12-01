@@ -1,5 +1,7 @@
 import packageInfo from "../../../package.json";
 import { ApiFailure, withApiErrors } from "./errors";
+import { getChapterBundleDocument } from "./chapter-bundles";
+import { getDesmosScriptDocument } from "./desmos";
 import { CONTENT_LIMITS, decodeUtf8, fetchVerifiedContent, sha256 } from "./content";
 import { getPublicFeatureFlags } from "./feature-flags";
 import { checkRedisReady } from "./redis";
@@ -166,6 +168,22 @@ export async function getBundle(request: Request, id: string): Promise<Response>
       bundle,
     };
     return jsonRepresentation(request, document, IMMUTABLE_CACHE_CONTROL);
+  });
+}
+
+export async function getChapterBundleV3(request: Request, id: string): Promise<Response> {
+  return withApiErrors(async () => {
+    validateConditionalHeader(request);
+    const document = await getChapterBundleDocument(id);
+    return jsonRepresentation(request, document, IMMUTABLE_CACHE_CONTROL);
+  });
+}
+
+export async function getDesmos(request: Request, kind: string): Promise<Response> {
+  return withApiErrors(async () => {
+    validateConditionalHeader(request);
+    const document = await getDesmosScriptDocument(kind);
+    return jsonRepresentation(request, document, "public, max-age=300, must-revalidate");
   });
 }
 

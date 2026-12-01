@@ -12,6 +12,8 @@ const OPERATION_IDS: Array<[string, RegExp, string]> = [
   ["GET", /^\/api\/v1\/catalog$/, "getCatalog"],
   ["GET", /^\/api\/v1\/notes\/[^/]+$/, "getNote"],
   ["GET", /^\/api\/v1\/bundles\/[^/]+$/, "getBundle"],
+  ["GET", /^\/api\/v1\/chapter-bundles\/[^/]+$/, "getChapterBundleV3"],
+  ["GET", /^\/api\/v1\/desmos\/[^/]+$/, "getDesmosScript"],
   ["GET", /^\/api\/v1\/media\/.+$/, "getMedia"],
   ["GET", /^\/api\/v1\/health$/, "getHealth"],
   ["GET", /^\/api\/v1\/version$/, "getVersion"],
