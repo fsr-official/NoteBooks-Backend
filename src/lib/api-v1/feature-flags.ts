@@ -11,6 +11,14 @@ export type FeatureFlags = {
   updatedBy: string;
 };
 
+const SEMVER_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/;
+
+export function isSemVer(value: unknown): value is string {
+  return typeof value === "string"
+    && value.length <= 64
+    && SEMVER_PATTERN.test(value);
+}
+
 function parseFlags(value: unknown): FeatureFlags {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Feature flags are unavailable.");
@@ -20,8 +28,7 @@ function parseFlags(value: unknown): FeatureFlags {
     row.singleton !== true
     || typeof row.mdx_enabled !== "boolean"
     || typeof row.mdx_styled_rendering !== "boolean"
-    || typeof row.minimum_client_version !== "string"
-    || !/^\d+\.\d+\.\d+$/.test(row.minimum_client_version)
+    || !isSemVer(row.minimum_client_version)
     || typeof row.updated_at !== "string"
     || !Number.isFinite(Date.parse(row.updated_at))
     || typeof row.updated_by !== "string"

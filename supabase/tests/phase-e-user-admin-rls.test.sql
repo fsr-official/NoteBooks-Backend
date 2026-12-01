@@ -1,6 +1,6 @@
 begin;
 
-select plan(37);
+select plan(56);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.api_user_progress'::regclass),
@@ -160,6 +160,209 @@ select ok(
     'EXECUTE'
   ),
   'service_role can query aggregated usage'
+);
+
+select ok(
+  not has_function_privilege(
+    'anon',
+    'public.get_api_client_keys_latest(text[])',
+    'EXECUTE'
+  ),
+  'anon cannot query client key metadata'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'public.get_api_client_keys_latest(text[])',
+    'EXECUTE'
+  ),
+  'authenticated cannot query client key metadata'
+);
+select ok(
+  has_function_privilege(
+    'service_role',
+    'public.get_api_client_keys_latest(text[])',
+    'EXECUTE'
+  ),
+  'service_role can query client key metadata'
+);
+
+select ok(
+  not has_function_privilege(
+    'anon',
+    'public.get_api_error_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'anon cannot query error pages'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'public.get_api_error_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'authenticated cannot query error pages'
+);
+select ok(
+  has_function_privilege(
+    'service_role',
+    'public.get_api_error_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'service_role can query error pages'
+);
+
+select ok(
+  not has_function_privilege(
+    'anon',
+    'public.get_api_audit_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'anon cannot query audit pages'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'public.get_api_audit_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'authenticated cannot query audit pages'
+);
+select ok(
+  has_function_privilege(
+    'service_role',
+    'public.get_api_audit_page(timestamp with time zone,uuid,integer)',
+    'EXECUTE'
+  ),
+  'service_role can query audit pages'
+);
+
+select lives_ok(
+  $$update public.api_feature_flags
+    set minimum_client_version = '3.2.0-rc.1'
+    where singleton = true$$,
+  'feature flags accept SemVer prereleases'
+);
+select throws_ok(
+  $$update public.api_feature_flags
+    set minimum_client_version = '1.2.3-' || repeat('a', 59)
+    where singleton = true$$,
+  '23514',
+  'new row for relation "api_feature_flags" violates check constraint "api_feature_flags_minimum_client_version_check"',
+  'feature flag SemVer is limited to 64 characters'
+);
+
+insert into public.api_audit_events (
+  id, event_type, actor_id, client_id, target_id, outcome, created_at
+) values
+  ('ffffffff-ffff-4fff-bfff-fffffffffff3', 'client.created', 'test-admin', null, 'test', 'success', now()),
+  ('ffffffff-ffff-4fff-bfff-fffffffffff2', 'client.created', 'test-admin', null, 'test', 'success', now()),
+  ('ffffffff-ffff-4fff-bfff-fffffffffff1', 'client.created', 'test-admin', null, 'test', 'success', now());
+
+select is(
+  array_to_string(array(
+    select page.id::text
+    from public.get_api_audit_page(null, null, 2) page
+    order by page.created_at desc, page.id desc
+  ), ','),
+  'ffffffff-ffff-4fff-bfff-fffffffffff3,ffffffff-ffff-4fff-bfff-fffffffffff2',
+  'audit pages sort newest first with an identifier tie-breaker'
+);
+select is(
+  array_to_string(array(
+    select page.id::text
+    from public.get_api_audit_page(
+      now(),
+      'ffffffff-ffff-4fff-bfff-fffffffffff2',
+      1
+    ) page
+    order by page.created_at desc, page.id desc
+  ), ','),
+  'ffffffff-ffff-4fff-bfff-fffffffffff1',
+  'audit cursor continues after timestamp and identifier'
+);
+
+insert into public.api_error_events (
+  request_id, occurred_at, code, status, operation_id, client_id
+) values
+  ('ffffffff-ffff-4fff-bfff-fffffffffff3', now(), 'VALIDATION_FAILED', 422, 'putMySettings', null),
+  ('ffffffff-ffff-4fff-bfff-fffffffffff2', now(), 'VALIDATION_FAILED', 422, 'putMySettings', null),
+  ('ffffffff-ffff-4fff-bfff-fffffffffff1', now() - interval '1 second', 'VALIDATION_FAILED', 422, 'putMySettings', null),
+  ('ffffffff-ffff-4fff-bfff-fffffffffff0', now() - interval '91 days', 'VALIDATION_FAILED', 422, 'putMySettings', null),
+  ('eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee', now() + interval '1 second', 'VALIDATION_FAILED', 422, 'putMySettings', null);
+
+select is(
+  array_to_string(array(
+    select page.request_id::text
+    from public.get_api_error_page(null, null, 2) page
+    order by page.occurred_at desc, page.request_id desc
+  ), ','),
+  'ffffffff-ffff-4fff-bfff-fffffffffff3,ffffffff-ffff-4fff-bfff-fffffffffff2',
+  'error pages sort newest first with a request identifier tie-breaker'
+);
+select is(
+  array_to_string(array(
+    select page.request_id::text
+    from public.get_api_error_page(
+      now(),
+      'ffffffff-ffff-4fff-bfff-fffffffffff2',
+      1
+    ) page
+    order by page.occurred_at desc, page.request_id desc
+  ), ','),
+  'ffffffff-ffff-4fff-bfff-fffffffffff1',
+  'error cursor continues after timestamp and request identifier'
+);
+select ok(
+  not exists (
+    select 1
+    from public.get_api_error_page(null, null, 101) page
+    where page.request_id = 'ffffffff-ffff-4fff-bfff-fffffffffff0'
+  ),
+  'error pages exclude telemetry older than 90 days'
+);
+select ok(
+  not exists (
+    select 1
+    from public.get_api_error_page(null, null, 101) page
+    where page.request_id = 'eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee'
+  ),
+  'error pages exclude future telemetry'
+);
+
+insert into public.api_usage_events (client_id, occurred_at, status)
+values ('cleanup-test', now() - interval '91 days', 200);
+insert into public.api_error_events (
+  request_id, occurred_at, code, status, operation_id, client_id
+) values (
+  'dddddddd-dddd-4ddd-bddd-dddddddddddd',
+  now() - interval '91 days',
+  'SERVICE_UNAVAILABLE',
+  503,
+  'getCatalog',
+  null
+);
+select public.record_api_telemetry(
+  null::uuid,
+  null::text,
+  'getCatalog'::text,
+  200::smallint,
+  null::text,
+  now()
+);
+select ok(
+  not exists (
+    select 1 from public.api_usage_events
+    where client_id = 'cleanup-test'
+  ),
+  'telemetry writes remove usage data older than 90 days'
+);
+select ok(
+  not exists (
+    select 1 from public.api_error_events
+    where request_id = 'dddddddd-dddd-4ddd-bddd-dddddddddddd'
+  ),
+  'telemetry writes remove error data older than 90 days'
 );
 
 select * from finish();

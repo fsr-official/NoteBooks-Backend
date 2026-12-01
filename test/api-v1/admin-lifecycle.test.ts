@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiFailure } from "@/lib/api-v1/errors";
-import { rotateClientKey } from "@/lib/api-v1/admin";
+import { getClient, rotateClientKey } from "@/lib/api-v1/admin";
 
 const state = vi.hoisted(() => ({
   clients: new Map<string, Record<string, unknown>>(),
@@ -23,6 +23,7 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
         return builder;
       };
       builder.order = () => builder;
+      builder.limit = () => builder;
       const rows = () => table === "api_clients"
         ? [...state.clients.values()]
         : state.keys;
@@ -38,7 +39,21 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
       };
       return builder;
     },
-    rpc: state.rotate,
+    rpc: (name: string, args: Record<string, unknown>) => {
+      if (name === "get_api_client_keys_latest") {
+        const clientIds = args.p_client_ids;
+        if (!Array.isArray(clientIds)) return Promise.resolve({ data: [], error: null });
+        const data = clientIds.flatMap((id) => state.keys
+          .filter((key) => key.client_id === id)
+          .sort((left, right) => (
+            String(right.created_at).localeCompare(String(left.created_at))
+            || String(right.key_id).localeCompare(String(left.key_id))
+          ))
+          .slice(0, 10));
+        return Promise.resolve({ data, error: null });
+      }
+      return state.rotate(name, args);
+    },
   }),
 }));
 
@@ -134,6 +149,9 @@ beforeEach(() => {
 
 describe("admin signing-key lifecycle", () => {
   it("deny-lists the prior key before atomic rotation and audits the new key", async () => {
+    for (let index = 0; index < 11; index += 1) {
+      state.keys.push(keyRow(`key-history-${index}`, publicKey(20 + index), "superseded"));
+    }
     const replacement = publicKey(8);
     const response = await rotateClientKey(request(replacement), CLIENT_ID, ADMIN_ID);
 
@@ -157,6 +175,31 @@ describe("admin signing-key lifecycle", () => {
       actorId: ADMIN_ID,
       clientId: CLIENT_ID,
     }));
+  });
+
+  it("returns only the latest ten keys while retaining more than ten historical records", async () => {
+    state.keys.length = 0;
+    for (let index = 0; index < 12; index += 1) {
+      const historical = keyRow(
+        `key-history-${String(index).padStart(2, "0")}`,
+        publicKey(20 + index),
+        "superseded",
+      );
+      historical.created_at = new Date(Date.UTC(2026, 0, index + 1)).toISOString();
+      state.keys.push(historical);
+    }
+    const active = keyRow("key-active", publicKey(40));
+    active.created_at = "2026-02-01T00:00:00.000Z";
+    state.keys.push(active);
+
+    const response = await getClient(CLIENT_ID);
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(payload.keys).toHaveLength(10);
+    expect(payload.keys[0].keyId).toBe("key-active");
+    expect(payload.keys.at(-1).keyId).toBe("key-history-03");
+    expect(state.keys).toHaveLength(13);
   });
 
   it("does not rotate when the revocation denylist cannot be updated", async () => {

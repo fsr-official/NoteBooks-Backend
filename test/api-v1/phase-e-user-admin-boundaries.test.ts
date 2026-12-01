@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMe, getProgress, getSettings, putProgress, putSettings } from "@/lib/api-v1/user-data";
-import { createClient, putAdminFeatureFlags } from "@/lib/api-v1/admin";
+import {
+  createClient,
+  listAudit,
+  listErrors,
+  putAdminFeatureFlags,
+} from "@/lib/api-v1/admin";
 import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
 
 const state = vi.hoisted(() => ({
@@ -284,6 +289,96 @@ describe("Phase E admin and telemetry boundaries", () => {
     expect(storedArguments).not.toContain("203.0.113.42");
     expect(storedArguments).not.toContain("Invalid input");
   });
+
+  it("uses timestamp plus identifier cursors for newest-first error pages", async () => {
+    const occurredAt = "2026-12-01T04:00:00.000Z";
+    const newest = {
+      request_id: "ffffffff-ffff-4fff-bfff-fffffffffff3",
+      occurred_at: occurredAt,
+      code: "VALIDATION_FAILED",
+      status: 422,
+      operation_id: "putMySettings",
+      client_id: "desktop-client",
+    };
+    const next = {
+      ...newest,
+      request_id: "ffffffff-ffff-4fff-bfff-fffffffffff2",
+    };
+    const older = {
+      ...newest,
+      request_id: "ffffffff-ffff-4fff-bfff-fffffffffff1",
+      occurred_at: "2026-12-01T03:59:59.000Z",
+    };
+    state.rpc
+      .mockResolvedValueOnce({ data: [newest, next], error: null })
+      .mockResolvedValueOnce({ data: [next, older], error: null });
+
+    const first = await listErrors(new Request(
+      "https://backend.test/api/v1/admin/errors?limit=1",
+    ));
+    const firstPayload = await first.json();
+    expect(firstPayload.items).toMatchObject([{ requestId: newest.request_id }]);
+    const cursor = firstPayload.page.nextCursor as string;
+    const second = await listErrors(new Request(
+      `https://backend.test/api/v1/admin/errors?limit=1&cursor=${cursor}`,
+    ));
+
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({
+      items: [{ requestId: next.request_id }],
+    });
+    expect(state.rpc).toHaveBeenNthCalledWith(2, "get_api_error_page", {
+      p_after_occurred_at: occurredAt,
+      p_after_request_id: newest.request_id,
+      p_limit: 2,
+    });
+  });
+
+  it("uses timestamp plus identifier cursors for append-only audit pages", async () => {
+    const createdAt = "2026-12-01T04:00:00.000Z";
+    const newest = {
+      id: "ffffffff-ffff-4fff-bfff-fffffffffff3",
+      event_type: "client.created",
+      actor_id: USER_A,
+      client_id: "desktop-client",
+      target_id: "desktop-client",
+      outcome: "success",
+      request_id: null,
+      created_at: createdAt,
+    };
+    const next = {
+      ...newest,
+      id: "ffffffff-ffff-4fff-bfff-fffffffffff2",
+    };
+    const older = {
+      ...newest,
+      id: "ffffffff-ffff-4fff-bfff-fffffffffff1",
+      created_at: "2026-12-01T03:59:59.000Z",
+    };
+    state.rpc
+      .mockResolvedValueOnce({ data: [newest, next], error: null })
+      .mockResolvedValueOnce({ data: [next, older], error: null });
+
+    const first = await listAudit(new Request(
+      "https://backend.test/api/v1/admin/audit?limit=1",
+    ));
+    const firstPayload = await first.json();
+    expect(firstPayload.items).toMatchObject([{ id: newest.id }]);
+    const cursor = firstPayload.page.nextCursor as string;
+    const second = await listAudit(new Request(
+      `https://backend.test/api/v1/admin/audit?limit=1&cursor=${cursor}`,
+    ));
+
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({
+      items: [{ id: next.id }],
+    });
+    expect(state.rpc).toHaveBeenNthCalledWith(2, "get_api_audit_page", {
+      p_after_created_at: createdAt,
+      p_after_id: newest.id,
+      p_limit: 2,
+    });
+  });
 });
 
 describe("Phase E server-owned admin metadata", () => {
@@ -317,5 +412,47 @@ describe("Phase E server-owned admin metadata", () => {
       eventType: "feature-flags.updated",
       actorId: USER_A,
     }));
+  });
+
+  it("accepts SemVer prereleases through the contract's 64-character maximum", async () => {
+    state.tables.set("api_feature_flags", new Map([["singleton", {
+      singleton: true,
+      mdx_enabled: true,
+      mdx_styled_rendering: false,
+      minimum_client_version: "2.6.0",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      updated_by: "system",
+    }]]));
+    const validBody = {
+      mdxEnabled: true,
+      mdxStyledRendering: false,
+      updatedAt: "2026-01-15T12:00:00Z",
+      updatedBy: "caller-controlled",
+    };
+
+    const prerelease = await putAdminFeatureFlags(jsonRequest({
+      ...validBody,
+      minimumClientVersion: "3.1.0-rc.1",
+    }), USER_A);
+    expect(prerelease.status).toBe(200);
+    await expect(prerelease.json()).resolves.toMatchObject({
+      minimumClientVersion: "3.1.0-rc.1",
+    });
+
+    const maximumLength = `1.2.3-${"a".repeat(58)}`;
+    expect(maximumLength).toHaveLength(64);
+    const maximum = await putAdminFeatureFlags(jsonRequest({
+      ...validBody,
+      minimumClientVersion: maximumLength,
+    }), USER_A);
+    expect(maximum.status).toBe(200);
+
+    await expect(putAdminFeatureFlags(jsonRequest({
+      ...validBody,
+      minimumClientVersion: `1.2.3-${"a".repeat(59)}`,
+    }), USER_A)).rejects.toMatchObject({
+      status: 422,
+      code: "VALIDATION_FAILED",
+    });
   });
 });

@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import { ApiFailure, readJsonBody } from "./errors";
-import { getFeatureFlags, replaceFeatureFlags } from "./feature-flags";
+import { getFeatureFlags, isSemVer, replaceFeatureFlags } from "./feature-flags";
 import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
 import { addSigningKeyToRevocationDenylist } from "./redis";
 import { writeAuditEvent } from "@/lib/auth/audit";
@@ -14,7 +14,6 @@ const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 const FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PRIVATE_CACHE = "private, no-store";
 const MAX_BODY_BYTES = 16 * 1024;
 const PAGE_LIMIT_DEFAULT = 50;
@@ -139,6 +138,30 @@ function unwrapCursor(page: PageRequest, kind: string): string | null {
   return decoded;
 }
 
+type TimestampCursor = {
+  timestamp: string;
+  id: string;
+};
+
+function encodeTimestampCursor(kind: string, timestamp: string, id: string): string {
+  return encodeCursor(kind, `${timestamp}|${id}`);
+}
+
+function decodeTimestampCursor(cursor: string | null, kind: string): TimestampCursor | null {
+  const value = decodeCursor(cursor, kind);
+  if (value === null) return null;
+  const separator = value.indexOf("|");
+  if (separator < 1 || separator === value.length - 1) {
+    throw badRequest("The page cursor is invalid.");
+  }
+  const timestamp = value.slice(0, separator);
+  const id = value.slice(separator + 1);
+  if (!isDateTime(timestamp) || !UUID_PATTERN.test(id)) {
+    throw badRequest("The page cursor is invalid.");
+  }
+  return { timestamp, id };
+}
+
 function isScope(value: unknown): value is ClientScope {
   return typeof value === "string" && CLIENT_SCOPES.some((scope) => scope === value);
 }
@@ -249,12 +272,9 @@ async function getKeys(clientIds: string[]): Promise<Map<string, KeyRow[]>> {
   if (clientIds.length === 0) return keysByClient;
   let result;
   try {
-    result = await getSupabaseServiceClient()
-      .from("api_client_keys")
-      .select("client_id,key_id,public_key,public_key_fingerprint,status,created_at,revoked_at")
-      .in("client_id", clientIds)
-      .order("created_at", { ascending: false })
-      .order("key_id", { ascending: false });
+    result = await getSupabaseServiceClient().rpc("get_api_client_keys_latest", {
+      p_client_ids: clientIds,
+    });
   } catch {
     throw unavailable("The client registry is unavailable.");
   }
@@ -561,15 +581,14 @@ export async function rotateClientKey(
       .from("api_client_keys")
       .select("client_id,key_id,public_key,public_key_fingerprint,status,created_at,revoked_at")
       .eq("client_id", clientId)
-      .order("created_at", { ascending: false });
+      .eq("status", "active")
+      .order("created_at", { ascending: false })
+      .limit(2);
   } catch {
     throw unavailable("The client registry is unavailable.");
   }
   if (keyResult.error || !Array.isArray(keyResult.data) || !keyResult.data.every(isKeyRow)) {
     throw unavailable("The client registry is invalid.");
-  }
-  if (keyResult.data.length >= MAX_KEYS_PER_CLIENT) {
-    throw new ApiFailure(409, "CONFLICT", "The client has reached its signing-key limit.");
   }
   const active = keyResult.data.filter((key) => key.status === "active");
   if (active.length > 1) throw unavailable("The client has multiple active signing keys.");
@@ -711,25 +730,17 @@ export async function listUsage(request: Request): Promise<Response> {
   });
 }
 
-function requireUuid(value: string): string {
-  if (!UUID_PATTERN.test(value)) throw badRequest("The page cursor is invalid.");
-  return value;
-}
-
 export async function listErrors(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const page = parsePage(url);
-  const after = unwrapCursor(page, "errors");
-  let query = getSupabaseServiceClient()
-    .from("api_error_events")
-    .select("request_id,occurred_at,code,status,operation_id,client_id")
-    .gte("occurred_at", new Date(Date.now() - 90 * 24 * 60 * 60 * 1_000).toISOString())
-    .order("request_id", { ascending: false })
-    .limit(page.limit + 1);
-  if (after) query = query.lt("request_id", requireUuid(after));
+  const after = decodeTimestampCursor(page.cursor, "errors");
   let result;
   try {
-    result = await query;
+    result = await getSupabaseServiceClient().rpc("get_api_error_page", {
+      p_after_occurred_at: after?.timestamp ?? null,
+      p_after_request_id: after?.id ?? null,
+      p_limit: page.limit + 1,
+    });
   } catch {
     throw unavailable("Error telemetry is unavailable.");
   }
@@ -754,8 +765,8 @@ export async function listErrors(request: Request): Promise<Response> {
   ))) throw unavailable("Error telemetry is invalid.");
 
   const hasMore = rows.length > page.limit;
-  const items = rows.slice(0, page.limit).map((row) => {
-    const item = row as Record<string, unknown>;
+  const visibleRows = rows.slice(0, page.limit) as Array<Record<string, unknown>>;
+  const items = visibleRows.map((item) => {
     return {
       requestId: item.request_id,
       occurredAt: item.occurred_at,
@@ -765,11 +776,15 @@ export async function listErrors(request: Request): Promise<Response> {
       clientId: item.client_id,
     };
   });
-  const lastId = items.at(-1)?.requestId;
+  const lastRow = visibleRows.at(-1);
   return privateJson({
     items,
     page: {
-      nextCursor: hasMore && typeof lastId === "string" ? encodeCursor("errors", lastId) : null,
+      nextCursor: hasMore && lastRow
+        && typeof lastRow.occurred_at === "string"
+        && typeof lastRow.request_id === "string"
+        ? encodeTimestampCursor("errors", lastRow.occurred_at, lastRow.request_id)
+        : null,
       limit: page.limit,
     },
   });
@@ -778,16 +793,14 @@ export async function listErrors(request: Request): Promise<Response> {
 export async function listAudit(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const page = parsePage(url);
-  const after = unwrapCursor(page, "audit");
-  let query = getSupabaseServiceClient()
-    .from("api_audit_events")
-    .select("id,event_type,actor_id,client_id,target_id,outcome,request_id,created_at")
-    .order("id", { ascending: false })
-    .limit(page.limit + 1);
-  if (after) query = query.lt("id", requireUuid(after));
+  const after = decodeTimestampCursor(page.cursor, "audit");
   let result;
   try {
-    result = await query;
+    result = await getSupabaseServiceClient().rpc("get_api_audit_page", {
+      p_after_created_at: after?.timestamp ?? null,
+      p_after_id: after?.id ?? null,
+      p_limit: page.limit + 1,
+    });
   } catch {
     throw unavailable("Audit events are unavailable.");
   }
@@ -821,8 +834,8 @@ export async function listAudit(request: Request): Promise<Response> {
     && Number.isFinite(Date.parse(row.created_at))
   ))) throw unavailable("Audit events are invalid.");
   const hasMore = rows.length > page.limit;
-  const items = rows.slice(0, page.limit).map((row) => {
-    const item = row as Record<string, unknown>;
+  const visibleRows = rows.slice(0, page.limit) as Array<Record<string, unknown>>;
+  const items = visibleRows.map((item) => {
     return {
       id: item.id,
       occurredAt: item.created_at,
@@ -834,11 +847,15 @@ export async function listAudit(request: Request): Promise<Response> {
       requestId: item.request_id,
     };
   });
-  const lastId = items.at(-1)?.id;
+  const lastRow = visibleRows.at(-1);
   return privateJson({
     items,
     page: {
-      nextCursor: hasMore && typeof lastId === "string" ? encodeCursor("audit", lastId) : null,
+      nextCursor: hasMore && lastRow
+        && typeof lastRow.created_at === "string"
+        && typeof lastRow.id === "string"
+        ? encodeTimestampCursor("audit", lastRow.created_at, lastRow.id)
+        : null,
       limit: page.limit,
     },
   });
@@ -864,8 +881,7 @@ function parseFeatureFlags(value: unknown): {
     || !exactKeys(value, ["mdxEnabled", "mdxStyledRendering", "minimumClientVersion", "updatedAt", "updatedBy"])
     || typeof value.mdxEnabled !== "boolean"
     || typeof value.mdxStyledRendering !== "boolean"
-    || typeof value.minimumClientVersion !== "string"
-    || !SEMVER_PATTERN.test(value.minimumClientVersion)
+    || !isSemVer(value.minimumClientVersion)
     || !isDateTime(value.updatedAt)
     || typeof value.updatedBy !== "string"
     || value.updatedBy.length < 1
