@@ -172,6 +172,47 @@ describe("signing-key revocation", () => {
     expect(revocationState.updateValues).toBeNull();
   });
 
+  it("revokes a superseded key only after restoring its Redis denylist entry", async () => {
+    revocationState.lookupResult = {
+      data: {
+        client_id: "server-client",
+        key_id: "server-key-1",
+        status: "superseded",
+        revoked_at: "2026-11-29T12:00:00.000Z",
+      },
+      error: null,
+    };
+    revocationState.updateResult = {
+      data: {
+        client_id: "server-client",
+        key_id: "server-key-1",
+        status: "revoked",
+        revoked_at: "2026-11-29T12:00:00.000Z",
+      },
+      error: null,
+    };
+
+    await expect(revokeSigningKey("server-client", "server-key-1", "admin-user"))
+      .resolves.toMatchObject({
+        status: "revoked",
+        revokedAt: "2026-11-29T12:00:00.000Z",
+        denylistApplied: true,
+      });
+
+    expect(revocationState.operations).toEqual([
+      "database-read",
+      "redis-denylist",
+      "database-update",
+      "database-update-result",
+      "audit",
+    ]);
+    expect(revocationState.queryFilters).toContainEqual(["status", "superseded"]);
+    expect(revocationState.updateValues).toEqual({
+      status: "revoked",
+      revoked_at: "2026-11-29T12:00:00.000Z",
+    });
+  });
+
   it("does not mutate the registry when the denylist cannot be written", async () => {
     revocationState.denylistError = new Error("synthetic Redis failure");
 

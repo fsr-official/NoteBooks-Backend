@@ -14,6 +14,7 @@ const authState = vi.hoisted(() => ({
   enforceClientAndIpRateLimits: vi.fn(),
   enforceUserRateLimit: vi.fn(),
   recordAuthFailure: vi.fn(),
+  recordApiTelemetry: vi.fn(),
   verifySupabaseJwt: vi.fn(),
   nonces: new Set<string>(),
 }));
@@ -40,6 +41,10 @@ vi.mock("@/lib/auth/audit", () => ({
 
 vi.mock("@/lib/auth/supabase-auth", () => ({
   verifySupabaseJwt: authState.verifySupabaseJwt,
+}));
+
+vi.mock("@/lib/api-v1/telemetry", () => ({
+  recordApiTelemetry: authState.recordApiTelemetry,
 }));
 
 const USER_ID = "2eb1df06-4b79-4b66-a240-826f73fda8a9";
@@ -132,6 +137,7 @@ beforeEach(() => {
   authState.enforceClientAndIpRateLimits.mockResolvedValue(undefined);
   authState.enforceUserRateLimit.mockResolvedValue(undefined);
   authState.recordAuthFailure.mockResolvedValue(undefined);
+  authState.recordApiTelemetry.mockResolvedValue(undefined);
   authState.verifySupabaseJwt.mockResolvedValue({ sub: USER_ID });
   vi.stubEnv("CORS_ALLOWED_ORIGINS", "https://reader.test,app://notebooks");
   vi.stubEnv("ADMIN_USER_IDS", USER_ID);
@@ -352,6 +358,26 @@ describe("API client authentication", () => {
     expect(limited.status).toBe(429);
     expect(limited.headers.get("Retry-After")).toBe("15");
     expect(limited.headers.get("RateLimit-Limit")).toBe("120");
+  });
+
+  it("returns a contract error when bounded telemetry persistence is unavailable", async () => {
+    authState.recordApiTelemetry.mockRejectedValueOnce(
+      new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request telemetry is unavailable."),
+    );
+
+    const response = await withClientAuthentication(
+      request("https://backend.test/api/v1/catalog"),
+      ["read:catalog"],
+      success,
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        code: "SERVICE_UNAVAILABLE",
+        message: "Request telemetry is unavailable.",
+      },
+    });
   });
 });
 

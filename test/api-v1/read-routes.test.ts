@@ -27,6 +27,9 @@ const authState = vi.hoisted(() => ({
   verifySignature: vi.fn(),
   auditFailure: vi.fn(),
 }));
+const featureFlagState = vi.hoisted(() => ({
+  getPublicFeatureFlags: vi.fn(),
+}));
 
 vi.mock("@upstash/redis", () => ({
   Redis: class {
@@ -62,6 +65,13 @@ vi.mock("@/lib/auth/request-signature", () => ({
 vi.mock("@/lib/auth/audit", () => ({
   recordAuthFailure: authState.auditFailure,
   writeAuditEvent: vi.fn(),
+}));
+
+vi.mock("@/lib/api-v1/telemetry", () => ({
+  recordApiTelemetry: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/api-v1/feature-flags", () => ({
+  getPublicFeatureFlags: featureFlagState.getPublicFeatureFlags,
 }));
 
 const DEVELOPERS_COMMIT = "99f331b1813036b758bfe29ab6e0c452a6785245";
@@ -303,6 +313,7 @@ function seedMedia(path: string, bytes: Uint8Array): void {
 }
 
 beforeEach(() => {
+  featureFlagState.getPublicFeatureFlags.mockResolvedValue(catalogFixture.flags);
   redisState.values.clear();
   redisState.failingKeys.clear();
   redisState.getCalls.length = 0;
@@ -375,6 +386,27 @@ describe("public v1 read routes", () => {
     const secondPage = await second.json();
     expect(secondPage.items).toEqual([catalogFixture.items[1]]);
     expect(secondPage.page.nextCursor).toBeNull();
+  });
+
+  it("accepts contract-valid prerelease minimum versions in cached catalog read models", async () => {
+    const flags = {
+      ...catalogFixture.flags,
+      minimumClientVersion: "3.1.0-rc.1",
+    };
+    redisState.values.set(REDIS_KEYS.catalog, {
+      ...catalogIndex(),
+      flags,
+    });
+    featureFlagState.getPublicFeatureFlags.mockResolvedValue(flags);
+
+    const response = await getCatalogRoute(
+      clientRequest("https://backend.test/api/v1/catalog"),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      flags: { minimumClientVersion: "3.1.0-rc.1" },
+    });
   });
 
   it("rejects malformed or stale catalog pagination inputs", async () => {
