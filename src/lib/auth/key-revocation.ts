@@ -64,9 +64,13 @@ export async function revokeSigningKey(
     || !("revoked_at" in keyRecord.data)
     || keyRecord.data.client_id !== clientId
     || keyRecord.data.key_id !== keyId
-    || (keyRecord.data.status !== "active" && keyRecord.data.status !== "revoked")
     || (
-      keyRecord.data.status === "revoked"
+      keyRecord.data.status !== "active"
+      && keyRecord.data.status !== "revoked"
+      && keyRecord.data.status !== "superseded"
+    )
+    || (
+      keyRecord.data.status !== "active"
       && (typeof keyRecord.data.revoked_at !== "string"
         || !Number.isFinite(Date.parse(keyRecord.data.revoked_at)))
     )
@@ -82,12 +86,13 @@ export async function revokeSigningKey(
   }
 
   let revokedAt = new Date().toISOString();
-  if (keyRecord.data.status === "revoked") {
+  if (keyRecord.data.status !== "active") {
     const storedRevokedAt = keyRecord.data.revoked_at;
     if (typeof storedRevokedAt !== "string") throw unavailable();
     revokedAt = storedRevokedAt;
   }
-  if (keyRecord.data.status === "active") {
+  if (keyRecord.data.status === "active" || keyRecord.data.status === "superseded") {
+    const previousStatus = keyRecord.data.status;
     let updateResult;
     try {
       updateResult = await supabase
@@ -95,7 +100,7 @@ export async function revokeSigningKey(
         .update({ status: "revoked", revoked_at: revokedAt })
         .eq("client_id", clientId)
         .eq("key_id", keyId)
-        .eq("status", "active")
+        .eq("status", previousStatus)
         .select("client_id,key_id,status,revoked_at")
         .maybeSingle();
     } catch {

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { ApiFailure, withApiErrors } from "@/lib/api-v1/errors";
+import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
 import { recordAuthFailure } from "./audit";
 import { withCors } from "./cors";
 import { enforceClientAndIpRateLimits } from "./rate-limit";
@@ -44,9 +45,18 @@ export async function withClientAuthentication(
   requiredScopes: ClientScope[],
   operation: (client: ApiClientRecord) => Promise<Response>,
 ): Promise<Response> {
-  return withCors(request, async () => withApiErrors(async () => {
-    return operation(await requireApiClient(request, requiredScopes));
-  }));
+  return withCors(request, async () => {
+    let authenticatedClientId: string | null = null;
+    return withApiErrors(async () => {
+      const response = await withApiErrors(async () => {
+        const client = await requireApiClient(request, requiredScopes);
+        authenticatedClientId = client.id;
+        return operation(client);
+      });
+      await recordApiTelemetry(request, response, authenticatedClientId);
+      return response;
+    });
+  });
 }
 
 export function withPublicClient(

@@ -1,6 +1,7 @@
 import packageInfo from "../../../package.json";
 import { ApiFailure, withApiErrors } from "./errors";
 import { CONTENT_LIMITS, decodeUtf8, fetchVerifiedContent, sha256 } from "./content";
+import { getPublicFeatureFlags } from "./feature-flags";
 import { checkRedisReady } from "./redis";
 import {
   getBundleSource,
@@ -88,11 +89,12 @@ export async function getCatalog(request: Request): Promise<Response> {
     const nextCursor = nextOffset < index.items.length
       ? createCursor(index.revision, nextOffset)
       : null;
+    const flags = await getPublicFeatureFlags();
     return jsonRepresentation(request, {
       revision: index.revision,
       items,
       page: { nextCursor, limit },
-      flags: index.flags,
+      flags,
     });
   });
 }
@@ -192,9 +194,12 @@ export async function getHealth(): Promise<Response> {
 }
 
 export async function getVersion(request: Request): Promise<Response> {
-  return withApiErrors(async () => jsonRepresentation(request, {
-    apiVersion: "1",
-    minimumClientVersion: "2.6.0",
-    serverVersion: packageInfo.version,
-  }));
+  return withApiErrors(async () => {
+    const flags = await getPublicFeatureFlags();
+    return jsonRepresentation(request, {
+      apiVersion: "1",
+      minimumClientVersion: flags.minimumClientVersion,
+      serverVersion: packageInfo.version,
+    });
+  });
 }
