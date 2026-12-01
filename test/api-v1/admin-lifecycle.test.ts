@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiFailure } from "@/lib/api-v1/errors";
-import { getClient, rotateClientKey } from "@/lib/api-v1/admin";
+import { PATCH as patchClientRoute } from "@/app/api/v1/admin/clients/[clientId]/route";
+import { editClient, getClient, rotateClientKey } from "@/lib/api-v1/admin";
 
 const state = vi.hoisted(() => ({
   clients: new Map<string, Record<string, unknown>>(),
@@ -17,9 +18,16 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
     from: (table: string) => {
       const filters: Record<string, unknown> = {};
       const builder: Record<string, (...args: unknown[]) => unknown> = {};
+      let mode = "select";
+      let values: Record<string, unknown> = {};
       builder.select = () => builder;
       builder.eq = (column: unknown, value: unknown) => {
         if (typeof column === "string") filters[column] = value;
+        return builder;
+      };
+      builder.update = (input: unknown) => {
+        mode = "update";
+        values = input as Record<string, unknown>;
         return builder;
       };
       builder.order = () => builder;
@@ -30,7 +38,16 @@ vi.mock("@/lib/auth/supabase-clients", () => ({
       const selectRows = () => rows().filter((row) => (
         Object.entries(filters).every(([column, value]) => row[column] === value)
       ));
-      const execute = async () => ({ data: selectRows()[0] ?? null, error: null });
+      const execute = async () => {
+        const current = selectRows()[0] ?? null;
+        if (mode === "update") {
+          if (!current) return { data: null, error: null };
+          const updated = { ...current, ...values };
+          if (table === "api_clients") state.clients.set(String(updated.id), updated);
+          return { data: { id: updated.id }, error: null };
+        }
+        return { data: current, error: null };
+      };
       builder.maybeSingle = execute;
       builder.then = (...args: unknown[]) => {
         const resolve = args[0] as (value: unknown) => unknown;
@@ -63,6 +80,25 @@ vi.mock("@/lib/api-v1/redis", () => ({
 
 vi.mock("@/lib/auth/audit", () => ({
   writeAuditEvent: state.audit,
+}));
+
+vi.mock("@/lib/auth/public-route", () => ({
+  withClientAuthentication: async (
+    _request: Request,
+    _requiredScopes: string[],
+    operation: (client: unknown) => Promise<Response>,
+  ) => operation({
+    id: "server-client",
+    name: "Backend client",
+    type: "first-party-server",
+    scopes: ["admin:*"],
+    rateLimit: { requests: 120, windowSeconds: 60, burst: 30 },
+    enabled: true,
+  }),
+}));
+
+vi.mock("@/lib/auth/authorization", () => ({
+  requireAdminBearer: vi.fn(async () => ({ id: "2eb1df06-4b79-4b66-a240-826f73fda8a9" })),
 }));
 
 const CLIENT_ID = "server-client";
@@ -148,6 +184,41 @@ beforeEach(() => {
 });
 
 describe("admin signing-key lifecycle", () => {
+  it("accepts the contract merge-patch media type on the client PATCH route", async () => {
+    const response = await patchClientRoute(
+      new Request(`https://backend.test/api/v1/admin/clients/${CLIENT_ID}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/merge-patch+json" },
+        body: JSON.stringify({ name: "Updated client name" }),
+      }),
+      { params: Promise.resolve({ clientId: CLIENT_ID }) },
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      name: "Updated client name",
+    });
+    expect(state.audit).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "client.updated",
+      actorId: ADMIN_ID,
+    }));
+  });
+
+  it("rejects unsupported media types for client edits", async () => {
+    await expect(editClient(
+      new Request(`https://backend.test/api/v1/admin/clients/${CLIENT_ID}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Updated client name" }),
+      }),
+      CLIENT_ID,
+      ADMIN_ID,
+    )).rejects.toMatchObject({
+      status: 415,
+      code: "UNSUPPORTED_MEDIA_TYPE",
+    });
+  });
+
   it("deny-lists the prior key before atomic rotation and audits the new key", async () => {
     for (let index = 0; index < 11; index += 1) {
       state.keys.push(keyRow(`key-history-${index}`, publicKey(20 + index), "superseded"));

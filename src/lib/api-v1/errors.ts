@@ -67,9 +67,16 @@ export async function withApiErrors(operation: () => Promise<Response>): Promise
   }
 }
 
-export async function readJsonBody(request: Request, maximumBytes: number): Promise<unknown> {
+export async function readJsonBody(
+  request: Request,
+  maximumBytes: number,
+  expectedMediaType: "application/json" | "application/merge-patch+json" = "application/json",
+): Promise<unknown> {
   const contentType = request.headers.get("content-type");
-  if (!contentType || !/^application\/json(?:\s*;|$)/i.test(contentType)) {
+  const mediaTypePattern = expectedMediaType === "application/json"
+    ? /^application\/json(?:\s*;|$)/i
+    : /^application\/merge-patch\+json(?:\s*;|$)/i;
+  if (!contentType || !mediaTypePattern.test(contentType)) {
     throw new ApiFailure(
       415,
       "UNSUPPORTED_MEDIA_TYPE",

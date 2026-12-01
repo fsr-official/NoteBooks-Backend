@@ -1,6 +1,6 @@
 begin;
 
-select plan(56);
+select plan(57);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.api_user_progress'::regclass),
@@ -328,6 +328,25 @@ select ok(
     where page.request_id = 'eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee'
   ),
   'error pages exclude future telemetry'
+);
+
+insert into public.api_usage_events (client_id, occurred_at, status)
+values
+  ('usage-no-error-regression', now() - interval '2 minutes', 200),
+  ('usage-no-error-regression', now() - interval '1 minute', 304);
+select is(
+  (
+    select usage.error_count
+    from public.get_api_usage_page(
+      now() - interval '1 hour',
+      now() + interval '1 second',
+      null,
+      100
+    ) usage
+    where usage.client_id = 'usage-no-error-regression'
+  ),
+  0::bigint,
+  'usage aggregates return zero errors for clients with only successful requests'
 );
 
 insert into public.api_usage_events (client_id, occurred_at, status)

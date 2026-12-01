@@ -457,7 +457,9 @@ export async function editClient(
   clientId: string,
   actorId: string,
 ): Promise<Response> {
-  const changes = parseClientEdit(await readJsonBody(request, MAX_BODY_BYTES));
+  const changes = parseClientEdit(
+    await readJsonBody(request, MAX_BODY_BYTES, "application/merge-patch+json"),
+  );
   const current = await getClientRow(clientId);
   if (!current) throw new ApiFailure(404, "NOT_FOUND", "The client was not found.");
   if (current.type === "first-party-public" && changes.scopes?.includes("admin:*")) {
