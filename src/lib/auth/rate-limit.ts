@@ -57,12 +57,15 @@ async function enforceLimit(
 }
 
 function sourceIpKey(request: Request): string {
-  // Outside Vercel's ingress, forwarded IP headers are caller-controlled.
-  const vercelClientIp = process.env.VERCEL === "1"
-    ? request.headers.get("x-vercel-forwarded-for")?.trim()
-    : undefined;
-  const sourceIp = vercelClientIp && isIP(vercelClientIp) ? vercelClientIp : "unknown";
+  const sourceIp = getTrustedClientIp(request) ?? "unknown";
   return createHash("sha256").update(sourceIp).digest("hex");
+}
+
+export function getTrustedClientIp(request: Request): string | null {
+  // Outside Vercel's ingress, forwarded IP headers are caller-controlled.
+  if (process.env.VERCEL !== "1") return null;
+  const vercelClientIp = request.headers.get("x-vercel-forwarded-for")?.trim();
+  return vercelClientIp && isIP(vercelClientIp) ? vercelClientIp : null;
 }
 
 export async function enforceClientAndIpRateLimits(
