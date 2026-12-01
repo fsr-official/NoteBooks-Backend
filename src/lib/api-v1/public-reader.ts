@@ -1,6 +1,11 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { ApiFailure } from "./errors";
 import { validateConditionalHeader } from "./responses";
 import { PUBLIC_CACHE_CONTROL } from "./responses";
@@ -273,10 +278,15 @@ function parseLfsPointer(bytes: Uint8Array): { oid: string; size: number } | nul
   let pointer: string;
   try { pointer = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
   catch { return null; }
-  const match = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:([a-f0-9]{64})\r?\nsize (\d+)(?:\r?\n)?$/i.exec(pointer);
+  const match = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:([a-f0-9]{64})\r?\nsize (\d+)(?:\r?\n)?$/.exec(pointer);
   if (!match) return null;
   const size = Number(match[2]);
   return Number.isSafeInteger(size) && size >= 0 ? { oid: match[1].toLowerCase(), size } : null;
+}
+
+function resemblesLfsPointer(bytes: Uint8Array): boolean {
+  const firstLine = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.byteLength, 256))).split(/\r?\n/, 1)[0];
+  return /^version\s+https:\/\/git-lfs\.github\.com\//i.test(firstLine);
 }
 
 function mediaDisposition(contentType: string): "inline" | "attachment" {
@@ -300,7 +310,7 @@ async function fetchLfsObject(
   file: PublicFileRecord,
   pointer: { oid: string; size: number },
   range: ByteRange | null,
-): Promise<{ response: Response; sha256: string; size: number }> {
+): Promise<{ path: string; sha256: string; size: number }> {
   const headers: HeadersInit = {
     Accept: "application/octet-stream",
     "User-Agent": "NoteBooks-Backend-v1",
@@ -320,69 +330,131 @@ async function fetchLfsObject(
   }
   if (!response.ok) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The media source returned an invalid response.");
 
-  const upstreamEtag = response.headers.get("etag")?.replace(/^"|"$/g, "").toLowerCase();
-  if (upstreamEtag !== pointer.oid) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media did not match the LFS pointer.");
+  const upstreamEtag = response.headers.get("etag");
+  const etagMatch = upstreamEtag && /^(?:"([a-f0-9]{64})"|([a-f0-9]{64}))$/.exec(upstreamEtag);
+  if ((etagMatch?.[1] ?? etagMatch?.[2]) !== pointer.oid) {
+    throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media did not match the LFS pointer.");
+  }
 
   if (range?.kind === "range") {
     const contentRange = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
-    const length = Number(response.headers.get("content-length"));
+    const rawLength = response.headers.get("content-length");
+    const length = Number(rawLength);
     if (
       response.status !== 206
       || !contentRange
       || Number(contentRange[1]) !== range.start
       || Number(contentRange[2]) !== range.end
       || Number(contentRange[3]) !== pointer.size
+      || !rawLength
+      || !/^(0|[1-9]\d*)$/.test(rawLength)
       || !Number.isSafeInteger(length)
       || length !== range.end - range.start + 1
     ) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media range did not match the LFS pointer.");
-    const bytes = await readBounded(response, length, "The indexed media range");
-    if (bytes.byteLength !== length) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media range length was invalid.");
-    const digest = sha256(bytes);
-    return { response: new Response(toArrayBuffer(bytes)), sha256: digest, size: bytes.byteLength };
+    return spoolLfsResponse(response, length);
   }
 
-  const length = Number(response.headers.get("content-length"));
+  const rawLength = response.headers.get("content-length");
+  const length = Number(rawLength);
   if (
     response.status !== 200
+    || !rawLength
+    || !/^(0|[1-9]\d*)$/.test(rawLength)
     || !Number.isSafeInteger(length)
     || length !== pointer.size
   ) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media length did not match the LFS pointer.");
   if (!response.body) throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The media source returned an empty response.");
 
+  const object = await spoolLfsResponse(response, pointer.size, pointer.oid);
+  return object;
+}
+
+async function spoolLfsResponse(
+  response: Response,
+  expectedSize: number,
+  expectedSha256?: string,
+): Promise<{ path: string; sha256: string; size: number }> {
+  if (!Number.isSafeInteger(expectedSize) || expectedSize < 0 || !response.body) {
+    throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media response metadata is invalid.");
+  }
+  const directory = await mkdtemp(join(tmpdir(), "notebooks-public-media-"));
+  const path = join(directory, "verified-object");
+  let fileHandle: Awaited<ReturnType<typeof open>> | undefined;
   const reader = response.body.getReader();
   const hash = createHash("sha256");
-  let seen = 0;
-  const stream = new ReadableStream<Uint8Array>({
+  let written = 0;
+  try {
+    fileHandle = await open(path, "wx", 0o600);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > expectedSize - written) {
+        throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media exceeded its declared size.");
+      }
+      hash.update(value);
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const result = await fileHandle.write(value, offset, value.byteLength - offset, written + offset);
+        if (result.bytesWritten <= 0) {
+          throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media could not be spooled.");
+        }
+        offset += result.bytesWritten;
+      }
+      written += value.byteLength;
+    }
+    const digest = hash.digest("hex");
+    if (written !== expectedSize || (expectedSha256 !== undefined && digest !== expectedSha256)) {
+      throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media did not match its verified metadata.");
+    }
+    await fileHandle.close();
+    fileHandle = undefined;
+    return { path, sha256: digest, size: written };
+  } catch (error) {
+    try { await reader.cancel(); } catch {}
+    if (fileHandle) {
+      try { await fileHandle.close(); } catch {}
+    }
+    try { await rm(directory, { recursive: true, force: true }); } catch {}
+    if (error instanceof ApiFailure) throw error;
+    throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media could not be verified.");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function streamVerifiedSpool(spool: { path: string }): Promise<ReadableStream<Uint8Array>> {
+  const source = Readable.toWeb(createReadStream(spool.path)) as ReadableStream<Uint8Array>;
+  const reader = source.getReader();
+  const directory = dirname(spool.path);
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    await rm(directory, { recursive: true, force: true });
+  };
+  return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
         if (done) {
-          if (seen !== pointer.size || hash.digest("hex") !== pointer.oid) {
-            await reader.cancel();
-            controller.error(new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media did not match the LFS pointer."));
-            return;
-          }
+          await cleanup();
           controller.close();
-          return;
+        } else {
+          controller.enqueue(value);
         }
-        seen += value.byteLength;
-        if (seen > pointer.size) {
-          await reader.cancel();
-          controller.error(new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The large media exceeded its LFS pointer size."));
-          return;
-        }
-        hash.update(value);
-        controller.enqueue(value);
       } catch (error) {
-        try { await reader.cancel(); } catch {}
+        await cleanup();
         controller.error(error);
       }
     },
-    cancel(reason) {
-      void reader.cancel(reason);
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } finally {
+        await cleanup();
+      }
     },
   });
-  return { response: new Response(stream), sha256: pointer.oid, size: pointer.size };
 }
 
 function matchesIfRange(request: Request, etag: string): boolean {
@@ -416,10 +488,13 @@ export async function getIndexedPublicMedia(request: Request, head = false): Pro
 
   const raw = await fetchRaw(repository, file, MEDIA_LIMIT, 20_000, "The indexed media");
   const lfs = parseLfsPointer(raw);
+  if (!lfs && resemblesLfsPointer(raw)) {
+    throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The Git LFS pointer is malformed.");
+  }
 
   let completeSha256: string;
   let completeSize: number;
-  let lfsRangeResponse: { response: Response; sha256: string; size: number } | null = null;
+  let lfsRangeResponse: { path: string; sha256: string; size: number } | null = null;
 
   if (lfs) {
     completeSha256 = lfs.oid;
@@ -461,11 +536,11 @@ export async function getIndexedPublicMedia(request: Request, head = false): Pro
       baseHeaders.set("Content-Range", `bytes ${range.start}-${range.end}/${completeSize}`);
       baseHeaders.set("Content-Length", String(lfsRangeResponse.size));
       baseHeaders.set("X-Content-SHA256", lfsRangeResponse.sha256);
-      return new Response(lfsRangeResponse.response.body, { status: 206, headers: baseHeaders });
+      return new Response(await streamVerifiedSpool(lfsRangeResponse), { status: 206, headers: baseHeaders });
     }
     const full = await fetchLfsObject(repository, file, lfs, null);
     baseHeaders.set("X-Content-SHA256", full.sha256);
-    return new Response(full.response.body, { status: 200, headers: baseHeaders });
+    return new Response(await streamVerifiedSpool(full), { status: 200, headers: baseHeaders });
   }
 
   let range: ByteRange | null = null;
