@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getPublicRepositories } from "@/app/api/v1/public-indexes/repositories/route";
 import { GET as getPublicTree } from "@/app/api/v1/public-indexes/[group]/tree/route";
@@ -25,6 +27,7 @@ const state = vi.hoisted(() => ({
   readJson: vi.fn(),
   rpc: vi.fn(),
   scopeCalls: [] as string[][],
+  tempRoot: "",
 }));
 
 vi.mock("@/lib/api-v1/redis", () => ({
@@ -48,6 +51,14 @@ vi.mock("@/lib/auth/public-route", async () => {
 vi.mock("@/lib/auth/supabase-clients", () => ({
   getSupabaseServiceClient: () => ({ rpc: state.rpc }),
 }));
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    tmpdir: () => state.tempRoot || actual.tmpdir(),
+  };
+});
 
 const DEVELOPERS_CONTRACT_COMMIT = "8f9199371be38ace9fa0102b6b7a41af23e691ab";
 const REPOSITORY = "acme/repo";
@@ -142,7 +153,38 @@ function upstreamResponse(bytes: Uint8Array, headers: HeadersInit = {}): Respons
   });
 }
 
-beforeEach(() => {
+function mockLfsUpstream(
+  pointer: Uint8Array,
+  respondToMedia: (url: URL, init?: RequestInit) => Response | Promise<Response>,
+): void {
+  fetchMock.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "raw.githubusercontent.com") return upstreamResponse(pointer);
+    if (url.hostname === "media.githubusercontent.com") return respondToMedia(url, init);
+    throw new Error(`Unexpected mocked host ${url.hostname}`);
+  });
+}
+
+const TEST_DIRECTORY = join(process.cwd(), "test/api-v1");
+const SPOOL_DIRECTORY_PREFIX = "notebooks-public-media-";
+
+async function spoolDirectories(): Promise<string[]> {
+  const entries = await readdir(TEST_DIRECTORY, { withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(SPOOL_DIRECTORY_PREFIX))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+async function cleanTestSpools(): Promise<void> {
+  for (const name of await spoolDirectories()) {
+    await rm(join(TEST_DIRECTORY, name), { recursive: true, force: true });
+  }
+}
+
+beforeEach(async () => {
+  state.tempRoot = TEST_DIRECTORY;
+  await cleanTestSpools();
   state.cache.clear();
   state.scopeCalls.length = 0;
   state.readJson.mockReset().mockImplementation(
@@ -154,7 +196,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanTestSpools();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -484,7 +527,10 @@ describe("public-reader v1 pinned contract", () => {
     const full = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
     expect(full.status).toBe(200);
     expect(await full.text()).toBe("verified large synthetic media");
+    expect(full.headers.get("content-length")).toBe(String(object.byteLength));
+    expect(full.headers.get("etag")).toBe(`"sha256:${oid}"`);
     expect(full.headers.get("x-content-sha256")).toBe(oid);
+    expect(full.headers.get("x-file-sha")).toBe(gitBlobSha1(pointer));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const lfsRequest = fetchMock.mock.calls[1];
     expect(String(lfsRequest?.[0])).toContain("https://media.githubusercontent.com/media/acme/repo/");
@@ -512,6 +558,8 @@ describe("public-reader v1 pinned contract", () => {
     expect(range.status).toBe(206);
     expect(await range.text()).toBe(new TextDecoder().decode(selected));
     expect(range.headers.get("content-range")).toBe(`bytes 2-6/${object.byteLength}`);
+    expect(range.headers.get("content-length")).toBe(String(selected.byteLength));
+    expect(range.headers.get("etag")).toBe(`"sha256:${oid}"`);
     expect(range.headers.get("x-content-sha256")).toBe(sha256(selected));
 
     fetchMock.mockImplementation(async (input: string | URL | Request) => {
@@ -540,6 +588,122 @@ describe("public-reader v1 pinned contract", () => {
     }));
     expect(wrongRangeMetadata.status).toBe(502);
     expect(errorCode(await wrongRangeMetadata.json())).toBe("UPSTREAM_UNVERIFIED");
+  });
+
+  it("rejects case-variant and malformed Git LFS v1 pointer-like content", async () => {
+    const path = "media/malformed.mp4";
+    const object = textBytes("pointer fixture target");
+    const oid = sha256(object);
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.byteLength}\n`;
+    const malformedPointers = [
+      pointer.replace(/^version/, "VERSION"),
+      pointer.replace(/^version/, "Version").replace("\noid ", "\noId "),
+      pointer.replace("\noid ", "\nOID "),
+      pointer.replace("oid sha256:", "oid SHA256:"),
+      pointer.replace(`sha256:${oid}`, `sha256:${oid.toUpperCase()}`),
+      pointer.replace("\nsize ", "\nSize "),
+      pointer.replace("\nsize ", "\nsize many\n"),
+      `${pointer}unexpected-trailing-data`,
+    ];
+
+    for (const malformed of malformedPointers) {
+      const pointerBytes = textBytes(malformed);
+      installIndexes([{ path, bytes: pointerBytes }]);
+      mockLfsUpstream(pointerBytes, () => {
+        throw new Error("malformed pointers must not request the LFS object");
+      });
+      fetchMock.mockClear();
+
+      const response = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
+      expect(response.status).toBe(502);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(errorCode(await response.json())).toBe("UPSTREAM_UNVERIFIED");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("returns common JSON 502 responses for full-object LFS OID and size mismatches", async () => {
+    const path = "media/mismatch.mp4";
+    const object = textBytes("full object with verified size");
+    const oid = sha256(object);
+    const pointer = textBytes(
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.byteLength}\n`,
+    );
+    installIndexes([{ path, bytes: pointer }]);
+
+    const mismatches: Array<{ body: Uint8Array; declaredSize: number }> = [
+      { body: textBytes("X".repeat(object.byteLength)), declaredSize: object.byteLength },
+      { body: object.subarray(0, object.byteLength - 1), declaredSize: object.byteLength },
+      { body: object, declaredSize: object.byteLength + 1 },
+    ];
+    for (const mismatch of mismatches) {
+      mockLfsUpstream(pointer, () => new Response(bodyBuffer(mismatch.body), {
+        status: 200,
+        headers: {
+          "content-length": String(mismatch.declaredSize),
+          etag: `"${oid}"`,
+        },
+      }));
+
+      const response = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
+      expect(response.status).toBe(502);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(errorCode(await response.json())).toBe("UPSTREAM_UNVERIFIED");
+    }
+  });
+
+  it("cleans its isolated spool directory when full-object verification fails", async () => {
+    const path = "media/spooled.mp4";
+    const object = textBytes("small object for deterministic spool tests");
+    const oid = sha256(object);
+    const pointer = textBytes(
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.byteLength}\n`,
+    );
+    installIndexes([{ path, bytes: pointer }]);
+    const originalDirectories = await spoolDirectories();
+
+    mockLfsUpstream(pointer, () => new Response(bodyBuffer(textBytes("wrong object bytes")), {
+      status: 200,
+      headers: {
+        "content-length": String(object.byteLength),
+        etag: `"${oid}"`,
+      },
+    }));
+    const failed = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
+    expect(failed.status).toBe(502);
+    expect(errorCode(await failed.json())).toBe("UPSTREAM_UNVERIFIED");
+    expect(await spoolDirectories()).toEqual(originalDirectories);
+  });
+
+  it("cleans its isolated spool directory when the response body is cancelled", async () => {
+    const path = "media/cancelled.mp4";
+    const object = textBytes("small object for deterministic spool tests");
+    const oid = sha256(object);
+    const pointer = textBytes(
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.byteLength}\n`,
+    );
+    installIndexes([{ path, bytes: pointer }]);
+    const originalDirectories = await spoolDirectories();
+    mockLfsUpstream(pointer, () => upstreamResponse(object, { etag: `"${oid}"` }));
+    const pending = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
+    expect(await spoolDirectories()).toHaveLength(originalDirectories.length + 1);
+    await pending.body?.cancel();
+    expect(await spoolDirectories()).toEqual(originalDirectories);
+  });
+
+  it("cleans its isolated spool directory after a complete response is read", async () => {
+    const path = "media/completed.mp4";
+    const object = textBytes("small object for deterministic spool tests");
+    const oid = sha256(object);
+    const pointer = textBytes(
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.byteLength}\n`,
+    );
+    installIndexes([{ path, bytes: pointer }]);
+    const originalDirectories = await spoolDirectories();
+    mockLfsUpstream(pointer, () => upstreamResponse(object, { etag: `"${oid}"` }));
+    const completed = await getPublicMedia(request(tupleUrl(PUBLIC_MEDIA_URL, path)));
+    expect(new Uint8Array(await completed.arrayBuffer())).toEqual(object);
+    expect(await spoolDirectories()).toEqual(originalDirectories);
   });
 
   it("allows Range and If-Range in CORS preflight while rejecting unapproved headers", async () => {
