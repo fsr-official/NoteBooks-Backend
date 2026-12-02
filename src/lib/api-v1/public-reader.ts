@@ -115,6 +115,23 @@ async function resolveIndexedFile(owner: string, repo: string, path: string): Pr
   return { repository, file };
 }
 
+export type IndexedPublicMdxFile = {
+  owner: string;
+  repo: string;
+  path: string;
+  repository: PublicRepositoryRecord;
+  file: PublicFileRecord;
+};
+
+export async function resolveIndexedPublicMdxFile(request: Request): Promise<IndexedPublicMdxFile> {
+  const { owner, repo, path } = exactTupleQuery(request);
+  if (!/\.mdx$/i.test(path)) {
+    throw new ApiFailure(415, "UNSUPPORTED_MEDIA_TYPE", "The indexed file is not an MDX document.");
+  }
+  const { repository, file } = await resolveIndexedFile(owner, repo, path);
+  return { owner, repo, path, repository, file };
+}
+
 function sourceUrl(repository: PublicRepositoryRecord, file: PublicFileRecord): string {
   const commit = file.commitSha ?? repository.commitSha;
   const ref = commit ?? file.branch;
@@ -193,6 +210,17 @@ async function fetchRaw(
     throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The indexed content did not match its Git blob SHA-1.");
   }
   return bytes;
+}
+
+export async function fetchIndexedPublicMdxSource(
+  indexed: IndexedPublicMdxFile,
+): Promise<string> {
+  const bytes = await fetchRaw(indexed.repository, indexed.file, TEXT_LIMIT, 15_000, "The indexed MDX source");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The indexed MDX source is not valid UTF-8.");
+  }
 }
 
 function parseIfNoneMatch(request: Request, etag: string): boolean {
