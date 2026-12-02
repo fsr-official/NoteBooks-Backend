@@ -5,6 +5,8 @@ const ALLOWED_HEADERS = new Set([
   "content-type",
   "if-match",
   "if-none-match",
+  "if-range",
+  "range",
   "x-client-id",
   "x-request-key-id",
   "x-request-nonce",
