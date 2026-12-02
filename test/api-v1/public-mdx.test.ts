@@ -3,10 +3,13 @@ import { GET } from "@/app/api/v1/public-mdx/route";
 import { gitBlobSha1 } from "@/lib/api-v1/public-reader";
 import { assertRenderedHtmlSize } from "@/lib/api-v1/public-mdx";
 import { ApiFailure } from "@/lib/api-v1/errors";
+import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
 
 const state = vi.hoisted(() => ({
   readJson: vi.fn(),
   getFeatureFlags: vi.fn(),
+  getSupabaseServiceClient: vi.fn(),
+  rpc: vi.fn(),
   scopeCalls: [] as string[][],
 }));
 
@@ -16,6 +19,10 @@ vi.mock("@/lib/api-v1/redis", () => ({
 
 vi.mock("@/lib/api-v1/feature-flags", () => ({
   getFeatureFlags: state.getFeatureFlags,
+}));
+
+vi.mock("@/lib/auth/supabase-clients", () => ({
+  getSupabaseServiceClient: state.getSupabaseServiceClient,
 }));
 
 vi.mock("@/lib/auth/public-route", async () => {
@@ -111,6 +118,8 @@ describe("GET /api/v1/public-mdx", () => {
     state.scopeCalls.length = 0;
     state.readJson.mockReset();
     state.getFeatureFlags.mockReset().mockResolvedValue({ mdxEnabled: true });
+    state.rpc.mockReset().mockResolvedValue({ error: null });
+    state.getSupabaseServiceClient.mockReset().mockReturnValue({ rpc: state.rpc });
     installIndexes();
     fetchMock = vi.fn().mockResolvedValue(mockSourceResponse());
     vi.stubGlobal("fetch", fetchMock);
@@ -177,6 +186,15 @@ describe("GET /api/v1/public-mdx", () => {
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(state.scopeCalls).toEqual([["read:notes"]]);
+  });
+
+  it("records the public MDX route with its OpenAPI telemetry operation ID", async () => {
+    await recordApiTelemetry(request(), new Response(null, { status: 204 }), "client-123");
+
+    expect(state.rpc).toHaveBeenCalledWith(
+      "record_api_telemetry",
+      expect.objectContaining({ p_operation_id: "renderIndexedPublicMdx" }),
+    );
   });
 
   it("returns 204 without fetching when either rendering flag is disabled", async () => {
