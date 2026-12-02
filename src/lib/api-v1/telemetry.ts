@@ -18,6 +18,7 @@ const OPERATION_IDS: Array<[string, RegExp, string]> = [
   ["GET", /^\/api\/v1\/public-indexes\/repositories$/, "getPublicRepositoryIndex"],
   ["GET", /^\/api\/v1\/public-indexes\/[^/]+\/tree$/, "getPublicTreeIndex"],
   ["GET", /^\/api\/v1\/public-content$/, "getIndexedPublicText"],
+  ["GET", /^\/api\/v1\/public-mdx$/, "getPublicMdx"],
   ["GET", /^\/api\/v1\/public-media$/, "getIndexedPublicMedia"],
   ["HEAD", /^\/api\/v1\/public-media$/, "headIndexedPublicMedia"],
   ["POST", /^\/api\/v1\/telemetry\/page-view$/, "recordPublicPageView"],
