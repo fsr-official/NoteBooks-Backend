@@ -7,7 +7,7 @@ import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
 
 const state = vi.hoisted(() => ({
   readJson: vi.fn(),
-  getFeatureFlags: vi.fn(),
+  getMdxRuntimeConfig: vi.fn(),
   getSupabaseServiceClient: vi.fn(),
   rpc: vi.fn(),
   scopeCalls: [] as string[][],
@@ -18,7 +18,7 @@ vi.mock("@/lib/api-v1/redis", () => ({
 }));
 
 vi.mock("@/lib/api-v1/feature-flags", () => ({
-  getFeatureFlags: state.getFeatureFlags,
+  getMdxRuntimeConfig: state.getMdxRuntimeConfig,
 }));
 
 vi.mock("@/lib/auth/supabase-clients", () => ({
@@ -60,7 +60,6 @@ const repositoryRecord = {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let sourceBytes: Uint8Array;
-let originalTrustedRepositories: string | undefined;
 
 function installIndexes(
   path = "notes/guide.mdx",
@@ -113,11 +112,12 @@ async function errorPayload(response: Response): Promise<{ error: { code: string
 describe("GET /api/v1/public-mdx", () => {
   beforeEach(() => {
     sourceBytes = new TextEncoder().encode(sourceText);
-    originalTrustedRepositories = process.env.TRUSTED_MDX_REPOSITORIES;
-    process.env.TRUSTED_MDX_REPOSITORIES = "acme/repo";
     state.scopeCalls.length = 0;
     state.readJson.mockReset();
-    state.getFeatureFlags.mockReset().mockResolvedValue({ mdxEnabled: true });
+    state.getMdxRuntimeConfig.mockReset().mockResolvedValue({
+      mdxEnabled: true,
+      trustedMdxRepositories: ["acme/repo"],
+    });
     state.rpc.mockReset().mockResolvedValue({ error: null });
     state.getSupabaseServiceClient.mockReset().mockReturnValue({ rpc: state.rpc });
     installIndexes();
@@ -127,8 +127,6 @@ describe("GET /api/v1/public-mdx", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    if (originalTrustedRepositories === undefined) delete process.env.TRUSTED_MDX_REPOSITORIES;
-    else process.env.TRUSTED_MDX_REPOSITORIES = originalTrustedRepositories;
   });
 
   it("renders an indexed MDX document and returns its verified provenance", async () => {
@@ -198,23 +196,26 @@ describe("GET /api/v1/public-mdx", () => {
   });
 
   it("returns 204 without fetching when either rendering flag is disabled", async () => {
-    state.getFeatureFlags.mockResolvedValue({ mdxEnabled: false });
+    state.getMdxRuntimeConfig.mockResolvedValue({ mdxEnabled: false });
     const globallyDisabled = await GET(request());
     expect(globallyDisabled.status).toBe(204);
     expect(globallyDisabled.headers.get("cache-control")).toBe("no-store");
     expect(fetchMock).not.toHaveBeenCalled();
 
-    state.getFeatureFlags.mockResolvedValue({ mdxEnabled: true });
+    state.getMdxRuntimeConfig.mockResolvedValue({ mdxEnabled: true });
     repositoryRecord.mdxStyledRendering = false;
     const repositoryDisabled = await GET(request());
     expect(repositoryDisabled.status).toBe(204);
-    expect(state.getFeatureFlags).toHaveBeenCalledOnce();
+    expect(state.getMdxRuntimeConfig).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
     repositoryRecord.mdxStyledRendering = true;
   });
 
   it("rejects untrusted repositories before fetching or executing their source", async () => {
-    process.env.TRUSTED_MDX_REPOSITORIES = "other/repo";
+    state.getMdxRuntimeConfig.mockResolvedValue({
+      mdxEnabled: true,
+      trustedMdxRepositories: ["other/repo"],
+    });
     const response = await GET(request());
 
     expect(response.status).toBe(403);

@@ -128,7 +128,7 @@ beforeEach(() => {
   state.authError = null;
   state.missingAuthUser = false;
   state.verifiedUserId = USER_A;
-  vi.stubEnv("ADMIN_USER_IDS", USER_A);
+  state.tables.set("api_admin_users", new Map([[USER_A, { user_id: USER_A }]]));
 });
 
 afterEach(() => {
@@ -259,7 +259,7 @@ describe("Phase E user-data ownership and preconditions", () => {
 });
 
 describe("Phase E admin and telemetry boundaries", () => {
-  it("requires admin scope and an allowlisted verified bearer subject", async () => {
+  it("requires admin scope and a verified subject with Supabase admin membership", async () => {
     const request = new Request("https://backend.test/api/v1/admin/clients", {
       headers: { authorization: "Bearer synthetic.jwt.token" },
     });
@@ -277,11 +277,11 @@ describe("Phase E admin and telemetry boundaries", () => {
       scopes: ["user:data"],
     })).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
 
-    vi.stubEnv("ADMIN_USER_IDS", USER_B);
+    state.verifiedUserId = USER_B;
     await expect(requireAdminBearer(request, adminClient))
       .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
 
-    vi.stubEnv("ADMIN_USER_IDS", USER_A);
+    state.verifiedUserId = USER_A;
     await expect(requireAdminBearer(request, adminClient)).resolves.toEqual({ id: USER_A });
   });
 

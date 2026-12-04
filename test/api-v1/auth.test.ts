@@ -16,6 +16,7 @@ const authState = vi.hoisted(() => ({
   recordAuthFailure: vi.fn(),
   recordApiTelemetry: vi.fn(),
   verifySupabaseJwt: vi.fn(),
+  hasAdminMembership: vi.fn(),
   nonces: new Set<string>(),
 }));
 
@@ -41,6 +42,10 @@ vi.mock("@/lib/auth/audit", () => ({
 
 vi.mock("@/lib/auth/supabase-auth", () => ({
   verifySupabaseJwt: authState.verifySupabaseJwt,
+}));
+
+vi.mock("@/lib/auth/admin-users", () => ({
+  hasAdminMembership: authState.hasAdminMembership,
 }));
 
 vi.mock("@/lib/api-v1/telemetry", () => ({
@@ -139,8 +144,8 @@ beforeEach(() => {
   authState.recordAuthFailure.mockResolvedValue(undefined);
   authState.recordApiTelemetry.mockResolvedValue(undefined);
   authState.verifySupabaseJwt.mockResolvedValue({ sub: USER_ID });
+  authState.hasAdminMembership.mockResolvedValue(true);
   vi.stubEnv("CORS_ALLOWED_ORIGINS", "https://reader.test,app://notebooks");
-  vi.stubEnv("ADMIN_USER_IDS", USER_ID);
 });
 
 afterEach(() => {
@@ -411,7 +416,7 @@ describe("CORS and bearer authorization", () => {
     expect(blocked.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 
-  it("derives user identity from a verified bearer token and enforces the admin allowlist", async () => {
+  it("derives user identity from a verified bearer token and enforces admin membership", async () => {
     const userClient: ApiClientRecord = { ...serverClient, scopes: ["user:data"] };
     const adminClient: ApiClientRecord = { ...serverClient, scopes: ["admin:*"] };
     const userRequest = request("https://backend.test/api/v1/me", userClient.id, {
@@ -424,9 +429,22 @@ describe("CORS and bearer authorization", () => {
     });
     await expect(requireAdminBearer(adminRequest, adminClient)).resolves.toEqual({ id: USER_ID });
 
-    vi.stubEnv("ADMIN_USER_IDS", "");
+    authState.hasAdminMembership.mockResolvedValue(false);
     await expect(requireAdminBearer(adminRequest, adminClient))
       .rejects.toMatchObject({ status: 403 });
     expect(authState.recordAuthFailure).toHaveBeenCalled();
+  });
+
+  it("fails closed when Supabase admin membership cannot be checked", async () => {
+    const adminClient: ApiClientRecord = { ...serverClient, scopes: ["admin:*"] };
+    const adminRequest = request("https://backend.test/api/v1/admin", adminClient.id, {
+      Authorization: "Bearer synthetic.jwt.token",
+    });
+    authState.hasAdminMembership.mockRejectedValueOnce(
+      new ApiFailure(503, "SERVICE_UNAVAILABLE", "Administrator access is unavailable."),
+    );
+
+    await expect(requireAdminBearer(adminRequest, adminClient))
+      .rejects.toMatchObject({ status: 503, code: "SERVICE_UNAVAILABLE" });
   });
 });

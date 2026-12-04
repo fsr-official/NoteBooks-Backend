@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   verifyServerRequestSignature: vi.fn(),
   recordAuthFailure: vi.fn(),
   recordApiTelemetry: vi.fn(),
+  getMdxRuntimeConfig: vi.fn(),
 }));
 
 vi.mock("@upstash/redis", () => ({
@@ -59,6 +60,9 @@ vi.mock("@/lib/auth/audit", () => ({
 }));
 vi.mock("@/lib/api-v1/telemetry", () => ({
   recordApiTelemetry: state.recordApiTelemetry,
+}));
+vi.mock("@/lib/api-v1/feature-flags", () => ({
+  getMdxRuntimeConfig: state.getMdxRuntimeConfig,
 }));
 
 const DEVELOPERS_COMMIT = "6d4eae94a220cd2e5ab19c6ff9291b3810a8eb09";
@@ -209,7 +213,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("KV_REST_API_URL", "http://localhost:8079");
   vi.stubEnv("KV_REST_API_TOKEN", "test-token-only");
-  vi.stubEnv("NOTEBOOKS_MDX_COMMIT_SHA", DEVELOPERS_COMMIT);
+  state.getMdxRuntimeConfig.mockResolvedValue({ mdxCommitSha: DEVELOPERS_COMMIT });
   vi.stubEnv("DESMOS_API_KEY", DESMOS_SECRET);
   vi.stubEnv("CORS_ALLOWED_ORIGINS", "https://reader.test");
 });
@@ -326,7 +330,7 @@ describe("GET /api/v1/chapter-bundles/{id}", () => {
   });
 
   it("returns a service error when the pinned revision is missing", async () => {
-    vi.stubEnv("NOTEBOOKS_MDX_COMMIT_SHA", "");
+    state.getMdxRuntimeConfig.mockResolvedValue({ mdxCommitSha: null });
     const response = await chapterRequest(CHAPTER_ID);
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ error: { code: "SERVICE_UNAVAILABLE" } });

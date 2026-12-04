@@ -13,6 +13,15 @@ export type FeatureFlags = {
   updatedBy: string;
 };
 
+type MdxRuntimeConfig = {
+  mdxEnabled: boolean;
+  mdxCommitSha: string | null;
+  trustedMdxRepositories: string[];
+};
+
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const REPOSITORY_PATTERN = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
+
 function parseFlags(value: unknown): FeatureFlags {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Feature flags are unavailable.");
@@ -41,6 +50,32 @@ function parseFlags(value: unknown): FeatureFlags {
   };
 }
 
+function parseMdxRuntimeConfig(value: unknown): MdxRuntimeConfig {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "MDX runtime configuration is unavailable.");
+  }
+  const row = value as Record<string, unknown>;
+  if (
+    row.singleton !== true
+    || typeof row.mdx_enabled !== "boolean"
+    || (row.mdx_commit_sha !== null
+      && (typeof row.mdx_commit_sha !== "string" || !COMMIT_SHA_PATTERN.test(row.mdx_commit_sha)))
+    || !Array.isArray(row.trusted_mdx_repositories)
+    || row.trusted_mdx_repositories.some(
+      (repository) => typeof repository !== "string" || !REPOSITORY_PATTERN.test(repository),
+    )
+  ) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "MDX runtime configuration is unavailable.");
+  }
+  return {
+    mdxEnabled: row.mdx_enabled,
+    mdxCommitSha: row.mdx_commit_sha,
+    trustedMdxRepositories: [...new Set(
+      (row.trusted_mdx_repositories as string[]).map((repository) => repository.toLowerCase()),
+    )],
+  };
+}
+
 export async function getFeatureFlags(): Promise<FeatureFlags> {
   let result;
   try {
@@ -56,6 +91,23 @@ export async function getFeatureFlags(): Promise<FeatureFlags> {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Feature flags are unavailable.");
   }
   return parseFlags(result.data);
+}
+
+export async function getMdxRuntimeConfig(): Promise<MdxRuntimeConfig> {
+  let result;
+  try {
+    result = await getSupabaseServiceClient()
+      .from("api_feature_flags")
+      .select("singleton,mdx_enabled,mdx_commit_sha,trusted_mdx_repositories")
+      .eq("singleton", true)
+      .single();
+  } catch {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "MDX runtime configuration is unavailable.");
+  }
+  if (result.error || result.data === null) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "MDX runtime configuration is unavailable.");
+  }
+  return parseMdxRuntimeConfig(result.data);
 }
 
 export async function replaceFeatureFlags(

@@ -19,7 +19,7 @@ import {
   fetchIndexedPublicMdxSource,
   resolveIndexedPublicMdxFile,
 } from "./public-reader";
-import { getFeatureFlags } from "./feature-flags";
+import { getMdxRuntimeConfig } from "./feature-flags";
 
 type MdxSource = {
   owner: string;
@@ -404,26 +404,16 @@ export async function renderPublicMdx(
   }
 }
 
-function isTrustedMdxRepository(owner: string, repo: string): boolean {
-  const trusted = new Set(
-    (process.env.TRUSTED_MDX_REPOSITORIES ?? "")
-      .split(",")
-      .map((repository) => repository.trim().toLowerCase())
-      .filter(Boolean),
-  );
-  return trusted.has(`${owner}/${repo}`.toLowerCase());
-}
-
 export async function getPublicMdx(request: Request): Promise<Response> {
   const indexed = await resolveIndexedPublicMdxFile(request);
   if (!indexed.repository.mdxStyledRendering) {
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
-  const flags = await getFeatureFlags();
+  const flags = await getMdxRuntimeConfig();
   if (!flags.mdxEnabled) {
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
-  if (!isTrustedMdxRepository(indexed.owner, indexed.repo)) {
+  if (!flags.trustedMdxRepositories.includes(`${indexed.owner}/${indexed.repo}`.toLowerCase())) {
     throw new ApiFailure(403, "FORBIDDEN", "MDX rendering is not enabled for this repository.");
   }
 

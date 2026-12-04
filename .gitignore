@@ -4,8 +4,7 @@ out/
 dist/
 coverage/
 *.tsbuildinfo
-.env
-.env.*
+.env*
 !.env.example
 .vercel/
 

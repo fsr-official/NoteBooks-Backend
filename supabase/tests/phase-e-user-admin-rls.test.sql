@@ -1,6 +1,6 @@
 begin;
 
-select plan(68);
+select plan(78);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.api_user_progress'::regclass),
@@ -37,6 +37,50 @@ select ok(
 select ok(not has_table_privilege('anon', 'public.api_feature_flags', 'SELECT,INSERT,UPDATE,DELETE'), 'anon cannot access feature flags');
 select ok(not has_table_privilege('authenticated', 'public.api_feature_flags', 'SELECT,INSERT,UPDATE,DELETE'), 'authenticated cannot access feature flags');
 select ok(has_table_privilege('service_role', 'public.api_feature_flags', 'SELECT,INSERT,UPDATE,DELETE'), 'service_role can access feature flags');
+
+select ok(
+  (select relrowsecurity from pg_class where oid = 'public.api_admin_users'::regclass),
+  'api_admin_users enables RLS'
+);
+select ok(
+  (select relforcerowsecurity from pg_class where oid = 'public.api_admin_users'::regclass),
+  'api_admin_users forces RLS'
+);
+select ok(not has_table_privilege('anon', 'public.api_admin_users', 'SELECT,INSERT,UPDATE,DELETE'), 'anon cannot access admin memberships');
+select ok(not has_table_privilege('authenticated', 'public.api_admin_users', 'SELECT,INSERT,UPDATE,DELETE'), 'authenticated cannot access admin memberships');
+select ok(has_table_privilege('service_role', 'public.api_admin_users', 'SELECT'), 'service_role can read admin memberships');
+select ok(not has_table_privilege('service_role', 'public.api_admin_users', 'INSERT,UPDATE,DELETE'), 'service_role cannot mutate admin memberships');
+select ok(
+  exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'api_feature_flags'
+      and column_name = 'mdx_commit_sha' and data_type = 'text'
+  ),
+  'MDX commit pin is stored in api_feature_flags'
+);
+select ok(
+  exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'api_feature_flags'
+      and column_name = 'trusted_mdx_repositories' and data_type = 'ARRAY'
+  ),
+  'trusted MDX repositories are stored in api_feature_flags'
+);
+select lives_ok(
+  $$update public.api_feature_flags
+    set mdx_commit_sha = repeat('a', 40),
+        trusted_mdx_repositories = array['fsr-official/notebooks-developers']
+    where singleton = true$$,
+  'feature flags accept a full lowercase MDX commit pin'
+);
+select throws_ok(
+  $$update public.api_feature_flags
+    set mdx_commit_sha = 'not-a-commit'
+    where singleton = true$$,
+  '23514',
+  'new row for relation "api_feature_flags" violates check constraint "api_feature_flags_mdx_commit_sha_check"',
+  'invalid MDX commit pins are rejected'
+);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.api_usage_events'::regclass),

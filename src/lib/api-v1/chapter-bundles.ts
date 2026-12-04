@@ -1,6 +1,7 @@
 import "server-only";
 
 import { ApiFailure } from "./errors";
+import { getMdxRuntimeConfig } from "./feature-flags";
 import { getRedisClient } from "./redis";
 import { sha256 } from "./content";
 import type {
@@ -536,8 +537,8 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<Ui
   return bytes;
 }
 
-function pinnedCommitSha(): string {
-  const commitSha = process.env.NOTEBOOKS_MDX_COMMIT_SHA?.trim().toLowerCase();
+async function pinnedCommitSha(): Promise<string> {
+  const commitSha = (await getMdxRuntimeConfig()).mdxCommitSha;
   if (!commitSha || !COMMIT_PATTERN.test(commitSha)) {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The pinned chapter repository is not configured.");
   }
@@ -641,7 +642,7 @@ export async function getChapterBundleDocument(id: string): Promise<ChapterBundl
     throw new ApiFailure(400, "BAD_REQUEST", "The chapter identifier is invalid.");
   }
 
-  const commitSha = pinnedCommitSha();
+  const commitSha = await pinnedCommitSha();
   const manifest = await getManifest(commitSha);
   const entry = manifest.chapters.find((chapter) => chapter.id === id);
   if (!entry) throw new ApiFailure(404, "NOT_FOUND", "The requested chapter bundle was not found.");
