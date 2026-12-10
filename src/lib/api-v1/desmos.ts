@@ -3,11 +3,16 @@ import "server-only";
 import { ApiFailure } from "./errors";
 import { sha256 } from "./content";
 import { getRedisClient } from "./redis";
+import {
+  CACHE_TTL_SECONDS as CACHE_TTL_SECONDS_VALUES,
+  UPSTREAM_LIMIT_BYTES,
+  UPSTREAM_TIMEOUT_MS,
+} from "@/lib/limits";
 import type { DesmosKind, DesmosScriptDocument } from "./types";
 
 const DESMOS_API_VERSION = "1.11.4";
-const MAX_SCRIPT_BYTES = 5 * 1024 * 1024;
-const CACHE_TTL_SECONDS = 300;
+const MAX_SCRIPT_BYTES = UPSTREAM_LIMIT_BYTES.desmosScript;
+const CACHE_TTL_SECONDS = CACHE_TTL_SECONDS_VALUES.desmos;
 const JAVASCRIPT_CONTENT_TYPES = new Set([
   "application/javascript",
   "text/javascript",
@@ -158,7 +163,7 @@ export async function getDesmosScriptDocument(kind: string): Promise<DesmosScrip
         "User-Agent": "NoteBooks-Backend-v1",
       },
       redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.desmos),
     });
   } catch {
     throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The Desmos script could not be reached.");

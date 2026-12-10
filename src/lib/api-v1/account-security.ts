@@ -5,15 +5,7 @@ import { Ratelimit } from "@upstash/ratelimit";
 import { ApiFailure, readJsonBody } from "./errors";
 import { getRedisClient } from "./redis";
 import { getTrustedClientIp } from "@/lib/auth/rate-limit";
-
-const AUTH_RATE_POLICIES = {
-  "email-signup": { limit: 5, window: "1 h" },
-  "password-login": { limit: 10, window: "5 m" },
-  "signup-code-resend": { limit: 3, window: "1 h" },
-  "signup-code-verify": { limit: 10, window: "5 m" },
-  "password-reset": { limit: 5, window: "1 h" },
-  "email-change": { limit: 3, window: "1 h" },
-} as const;
+import { AUTH_RATE_POLICIES, CACHE_CONTROL, UPSTREAM_TIMEOUT_MS } from "@/lib/limits";
 
 type AuthRateLimitAction = keyof typeof AUTH_RATE_POLICIES;
 
@@ -90,7 +82,7 @@ export async function postAuthRateLimit(request: Request): Promise<Response> {
 
   const result = await consumeAuthRateLimit(action, await rateLimitIdentifier(request));
   const headers = {
-    "Cache-Control": "no-store",
+    "Cache-Control": CACHE_CONTROL.noStore,
     "RateLimit-Limit": String(result.limit),
     "RateLimit-Remaining": String(result.remaining),
     ...(!result.allowed ? { "Retry-After": String(result.retryAfterSeconds) } : {}),
@@ -124,7 +116,7 @@ async function verifyTurnstileToken(token: string): Promise<{
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ secret, response: token }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.accountSecurity),
       cache: "no-store",
     });
   } catch {
@@ -200,5 +192,5 @@ export async function postEmailChangeVerification(
     || verification.hostname !== expectedHostname) {
     throw new ApiFailure(403, "FORBIDDEN", "The security verification failed.");
   }
-  return Response.json({ verified: true }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ verified: true }, { headers: { "Cache-Control": CACHE_CONTROL.noStore } });
 }

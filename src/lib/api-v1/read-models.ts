@@ -1,6 +1,11 @@
 import { ApiFailure } from "./errors";
 import { readJson } from "./redis";
 import { isSemVer } from "./semver";
+import {
+  COMMIT_PATTERN,
+  PUBLIC_ID_PATTERN as CENTRAL_PUBLIC_ID_PATTERN,
+  SHA256_PATTERN,
+} from "@/lib/patterns";
 import type {
   BundleManifestEntry,
   BundleSource,
@@ -16,9 +21,7 @@ const CATALOG_KEY = "notebooks:backend:api:v1:catalog";
 const NOTES_KEY = "notebooks:backend:api:v1:notes";
 const BUNDLES_KEY = "notebooks:backend:api:v1:bundles";
 const MEDIA_KEY = "notebooks:backend:api:v1:media";
-const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
-export const PUBLIC_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const PUBLIC_ID_PATTERN = CENTRAL_PUBLIC_ID_PATTERN;
 const OWNER_REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const KINDS = new Set<CatalogKind>(["subject", "chapter", "note", "media", "bundle"]);
 

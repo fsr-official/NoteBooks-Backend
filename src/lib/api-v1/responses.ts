@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { CACHE_CONTROL } from "@/lib/limits";
 import { ApiFailure } from "./errors";
 
-export const PUBLIC_CACHE_CONTROL = "public, max-age=60, must-revalidate";
-export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+export const PUBLIC_CACHE_CONTROL = CACHE_CONTROL.publicShared;
+export const IMMUTABLE_CACHE_CONTROL = CACHE_CONTROL.immutable;
 
 function etagFor(bytes: Uint8Array): string {
   return `"${createHash("sha256").update(bytes).digest("hex")}"`;
@@ -66,7 +67,7 @@ function matchesEtag(request: Request, etag: string): boolean {
 export function jsonRepresentation(
   request: Request,
   value: unknown,
-  cacheControl = PUBLIC_CACHE_CONTROL,
+  cacheControl: string = PUBLIC_CACHE_CONTROL,
 ): Response {
   validateConditionalHeader(request);
   const body = JSON.stringify(value);

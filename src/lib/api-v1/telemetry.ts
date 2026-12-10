@@ -3,9 +3,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { ApiFailure } from "./errors";
 import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
+import { CLIENT_ID_PATTERN, UUID_PATTERN } from "@/lib/patterns";
 
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ERROR_CODE_PATTERN = /^[A-Z0-9_]{1,64}$/;
 
 const OPERATION_IDS: Array<[string, RegExp, string]> = [
@@ -15,6 +14,7 @@ const OPERATION_IDS: Array<[string, RegExp, string]> = [
   ["GET", /^\/api\/v1\/chapter-bundles\/[^/]+$/, "getChapterBundleV3"],
   ["GET", /^\/api\/v1\/desmos\/[^/]+$/, "getDesmosScript"],
   ["GET", /^\/api\/v1\/media\/.+$/, "getMedia"],
+  ["GET", /^\/api\/v1\/server\/.+$/, "getServerPointer"],
   ["GET", /^\/api\/v1\/public-indexes\/repositories$/, "getPublicRepositoryIndex"],
   ["GET", /^\/api\/v1\/public-indexes\/[^/]+\/tree$/, "getPublicTreeIndex"],
   ["GET", /^\/api\/v1\/public-content$/, "getIndexedPublicText"],

@@ -75,10 +75,10 @@ vi.mock("@/lib/api-v1/feature-flags", () => ({
 }));
 
 const DEVELOPERS_COMMIT = "99f331b1813036b758bfe29ab6e0c452a6785245";
-const DEVELOPERS_API_ROOT = resolve(
-  process.cwd(),
-  "../../NoteBooks-Developers.worktrees/20261129-1901-v26-electron-ae5794a-integration-c-id-media-repair/src/api/v1",
+const DEVELOPERS_REPOSITORY_ROOT = resolve(
+  process.env.NOTEBOOKS_DEVELOPERS_ROOT ?? resolve(process.cwd(), "../NoteBooks-Developers"),
 );
+const DEVELOPERS_API_ROOT = resolve(DEVELOPERS_REPOSITORY_ROOT, "src/api/v1");
 const REDIS_KEYS = {
   catalog: "notebooks:backend:api:v1:catalog",
   notes: "notebooks:backend:api:v1:notes",
@@ -147,10 +147,12 @@ function readCanonical<T>(name: string): T {
 
 function verifyCanonicalCommit(): void {
   if (!existsSync(DEVELOPERS_API_ROOT)) {
-    throw new Error(`Pinned Developers API contract path is missing: ${DEVELOPERS_API_ROOT}`);
+    throw new Error(
+      `Pinned Developers API contract path is missing: ${DEVELOPERS_API_ROOT}. `
+      + `Clone NoteBooks-Developers at ${DEVELOPERS_COMMIT} or set NOTEBOOKS_DEVELOPERS_ROOT.`,
+    );
   }
-  const repositoryRoot = resolve(DEVELOPERS_API_ROOT, "../../..");
-  const actual = execFileSync("git", ["-C", repositoryRoot, "rev-parse", "HEAD"], {
+  const actual = execFileSync("git", ["-C", DEVELOPERS_REPOSITORY_ROOT, "rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
   if (actual !== DEVELOPERS_COMMIT) {

@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { ApiFailure } from "./errors";
 import { cacheVerifiedBytes, readCachedBytes } from "./redis";
+import { UPSTREAM_LIMIT_BYTES, UPSTREAM_TIMEOUT_MS } from "@/lib/limits";
+import { SHA256_PATTERN } from "@/lib/patterns";
 import type { GitHubSource } from "./types";
 
-const MAX_NOTE_BYTES = 2 * 1024 * 1024;
-const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
-const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const MAX_NOTE_BYTES = UPSTREAM_LIMIT_BYTES.note;
+const MAX_BUNDLE_BYTES = UPSTREAM_LIMIT_BYTES.bundle;
+const MAX_MEDIA_BYTES = UPSTREAM_LIMIT_BYTES.media;
 
 export function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -88,7 +89,7 @@ export async function fetchVerifiedContent(
         "User-Agent": "NoteBooks-Backend-v1",
       },
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.content),
     });
   } catch {
     throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The content source could not be reached.");

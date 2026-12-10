@@ -8,17 +8,20 @@ import { addSigningKeyToRevocationDenylist } from "./redis";
 import { writeAuditEvent } from "@/lib/auth/audit";
 import { CLIENT_SCOPES } from "@/lib/auth/types";
 import type { ClientScope, ClientType } from "@/lib/auth/types";
+import { ADMIN_LIMITS, BODY_LIMIT_BYTES, CACHE_CONTROL, PAGINATION } from "@/lib/limits";
+import {
+  CLIENT_ID_PATTERN,
+  FINGERPRINT_PATTERN,
+  KEY_ID_PATTERN,
+  PUBLIC_KEY_PATTERN,
+  UUID_PATTERN,
+} from "@/lib/patterns";
 
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
-const FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const PRIVATE_CACHE = "private, no-store";
-const MAX_BODY_BYTES = 16 * 1024;
-const PAGE_LIMIT_DEFAULT = 50;
-const PAGE_LIMIT_MAX = 100;
-const MAX_KEYS_PER_CLIENT = 10;
+const PRIVATE_CACHE = CACHE_CONTROL.privateNoStore;
+const MAX_BODY_BYTES = BODY_LIMIT_BYTES.admin;
+const PAGE_LIMIT_DEFAULT = PAGINATION.defaultLimit;
+const PAGE_LIMIT_MAX = PAGINATION.maxLimit;
+const MAX_KEYS_PER_CLIENT = ADMIN_LIMITS.maxKeysPerClient;
 
 type PageRequest = {
   limit: number;
@@ -650,14 +653,14 @@ function parseUsageRange(url: URL): { from: string; to: string } {
   if (fromValues.length > 1 || toValues.length > 1) throw badRequest("The usage time range is invalid.");
   const now = Date.now();
   const to = toValues[0] === undefined ? now : Date.parse(toValues[0]);
-  const from = fromValues[0] === undefined ? to - 24 * 60 * 60 * 1_000 : Date.parse(fromValues[0]);
+  const from = fromValues[0] === undefined ? to - ADMIN_LIMITS.defaultQueryWindowMs : Date.parse(fromValues[0]);
   if (
     !Number.isFinite(from)
     || !Number.isFinite(to)
     || from >= to
     || to > now
-    || from < now - 90 * 24 * 60 * 60 * 1_000
-    || to - from > 90 * 24 * 60 * 60 * 1_000
+    || from < now - ADMIN_LIMITS.maxQueryWindowMs
+    || to - from > ADMIN_LIMITS.maxQueryWindowMs
     || (fromValues[0] !== undefined
       && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(fromValues[0]))
     || (toValues[0] !== undefined

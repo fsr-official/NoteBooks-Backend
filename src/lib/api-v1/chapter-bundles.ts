@@ -4,6 +4,13 @@ import { ApiFailure } from "./errors";
 import { getMdxRuntimeConfig } from "./feature-flags";
 import { getRedisClient } from "./redis";
 import { sha256 } from "./content";
+import {
+  CACHE_TTL_SECONDS as CACHE_TTL_SECONDS_VALUES,
+  PUBLICATION_LIMITS,
+  UPSTREAM_LIMIT_BYTES,
+  UPSTREAM_TIMEOUT_MS,
+} from "@/lib/limits";
+import { COMMIT_PATTERN, SHA256_PATTERN } from "@/lib/patterns";
 import type {
   ChapterBundleManifest,
   ChapterBundleDocument,
@@ -13,14 +20,12 @@ import type {
 } from "./types";
 
 const REPOSITORY = "fsr-official/NoteBooks-Developers";
-const CACHE_TTL_SECONDS = 24 * 60 * 60;
-const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
-const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-const MAX_JSON_DEPTH = 128;
-const MAX_CHAPTER_ID_LENGTH = 128;
-const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
+const CACHE_TTL_SECONDS = CACHE_TTL_SECONDS_VALUES.chapterBundle;
+const MAX_MANIFEST_BYTES = UPSTREAM_LIMIT_BYTES.chapterManifest;
+const MAX_BUNDLE_BYTES = UPSTREAM_LIMIT_BYTES.chapterBundle;
+const MAX_JSON_DEPTH = PUBLICATION_LIMITS.chapterJsonDepth;
+const MAX_CHAPTER_ID_LENGTH = PUBLICATION_LIMITS.chapterIdLength;
 const CHAPTER_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -616,7 +621,7 @@ async function fetchPinnedJson(commitSha: string, path: string, maxBytes: number
         "User-Agent": "NoteBooks-Backend-v1",
       },
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.content),
     });
   } catch {
     throw upstreamInvalid("The pinned Developers repository could not be reached.");

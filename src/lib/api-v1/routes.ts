@@ -1,4 +1,5 @@
 import packageInfo from "../../../package.json";
+import { CACHE_CONTROL, PAGINATION } from "@/lib/limits";
 import { ApiFailure, withApiErrors } from "./errors";
 import { getChapterBundleDocument } from "./chapter-bundles";
 import { getDesmosScriptDocument } from "./desmos";
@@ -21,9 +22,9 @@ import {
 } from "./responses";
 import type { BundleSource } from "./types";
 
-const MAX_CURSOR_LENGTH = 512;
-const DEFAULT_PAGE_LIMIT = 50;
-const MAX_PAGE_LIMIT = 100;
+const MAX_CURSOR_LENGTH = PAGINATION.maxCursorLength;
+const DEFAULT_PAGE_LIMIT = PAGINATION.defaultLimit;
+const MAX_PAGE_LIMIT = PAGINATION.maxLimit;
 function parseLimit(url: URL): number {
   const values = url.searchParams.getAll("limit");
   if (values.length > 1) throw new ApiFailure(400, "BAD_REQUEST", "The page limit is invalid.");
@@ -203,7 +204,7 @@ export async function getHealth(): Promise<Response> {
     await checkRedisReady();
     return Response.json({ status: "ok", checkedAt: new Date().toISOString() }, {
       headers: {
-        "Cache-Control": "no-store",
+        "Cache-Control": CACHE_CONTROL.noStore,
         "Content-Type": "application/json; charset=utf-8",
         "X-Content-Type-Options": "nosniff",
       },

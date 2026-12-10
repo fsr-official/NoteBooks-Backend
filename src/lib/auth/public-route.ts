@@ -1,6 +1,7 @@
 import "server-only";
 
 import { ApiFailure, withApiErrors } from "@/lib/api-v1/errors";
+import { CLIENT_ID_PATTERN } from "@/lib/patterns";
 import { recordApiTelemetry } from "@/lib/api-v1/telemetry";
 import { recordAuthFailure } from "./audit";
 import { withCors } from "./cors";
@@ -9,7 +10,6 @@ import { verifyServerRequestSignature } from "./request-signature";
 import { getRegisteredClient } from "./registry";
 import type { ApiClientRecord, ClientScope } from "./types";
 
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 
 function unauthorized(): ApiFailure {
   return new ApiFailure(401, "UNAUTHORIZED", "The client request could not be authenticated.");

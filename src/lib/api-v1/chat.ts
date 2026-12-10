@@ -4,14 +4,21 @@ import { createHash } from "node:crypto";
 import { Ratelimit } from "@upstash/ratelimit";
 import { ApiFailure, readJsonBody } from "./errors";
 import { getRedisClient } from "./redis";
+import {
+  BODY_LIMIT_BYTES,
+  CACHE_CONTROL,
+  CACHE_TTL_SECONDS,
+  CHAT_LIMITS,
+  CHAT_RATE_POLICIES,
+} from "@/lib/limits";
 
 const CHAT_ROOMS = new Set(["global"]);
-const CHAT_MAX_LENGTH = 500;
-const CHAT_MAX_BODY_BYTES = 64 * 1024;
-const CHAT_PAGE_SIZE = 50;
-const CHAT_MAX_STORED = 500;
-const CHAT_COOLDOWN_MS = 3_000;
-const CHAT_TTL_SECONDS = 30 * 24 * 60 * 60;
+const CHAT_MAX_LENGTH = CHAT_LIMITS.maxLength;
+const CHAT_MAX_BODY_BYTES = BODY_LIMIT_BYTES.chat;
+const CHAT_PAGE_SIZE = CHAT_LIMITS.pageSize;
+const CHAT_MAX_STORED = CHAT_LIMITS.maxStored;
+const CHAT_COOLDOWN_MS = CHAT_LIMITS.cooldownMs;
+const CHAT_TTL_SECONDS = CACHE_TTL_SECONDS.chat;
 const CHAT_PREFIX = "notebooks:chat:v1";
 const CHAT_POST_MESSAGE_SCRIPT = `
 local seq = redis.call("INCR", KEYS[1])
@@ -24,10 +31,6 @@ redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
 redis.call("EXPIRE", KEYS[2], tonumber(ARGV[3]))
 return seq
 `;
-const CHAT_RATE_POLICIES = [
-  { limit: 20, window: "1 m" },
-  { limit: 300, window: "1 d" },
-] as const;
 const chatRateLimiters = new Map<string, Ratelimit>();
 
 type ChatMessage = {
@@ -234,7 +237,7 @@ export async function getChatMessages(request: Request, room: string): Promise<R
   assertRoom(room);
   const messages = await listMessages(room, parseCursor(request));
   return Response.json({ messages: messages.map(publicMessage) }, {
-    headers: { "Cache-Control": "public, max-age=0, s-maxage=3, must-revalidate" },
+    headers: { "Cache-Control": CACHE_CONTROL.chat },
   });
 }
 
@@ -260,6 +263,6 @@ export async function postChatMessage(
   });
   return Response.json({ message: publicMessage(message) }, {
     status: 201,
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": CACHE_CONTROL.noStore },
   });
 }

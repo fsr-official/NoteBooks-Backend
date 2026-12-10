@@ -11,6 +11,7 @@ export type ApiErrorCode =
   | "UNSUPPORTED_MEDIA_TYPE"
   | "VALIDATION_FAILED"
   | "RATE_LIMITED"
+  | "REPOSITORY_NOT_READY"
   | "UNAUTHORIZED"
   | "UNAUTHENTICATED"
   | "UPSTREAM_UNVERIFIED"
@@ -67,23 +68,19 @@ export async function withApiErrors(operation: () => Promise<Response>): Promise
   }
 }
 
-export async function readJsonBody(
+/**
+ * Read the exact raw bytes of a request body.
+ *
+ * The size limit is enforced before the body is parsed: an oversized `Content-Length` is
+ * rejected up front, and the stream is capped while it is read. The bytes are returned
+ * unchanged, so a caller that signs or hashes a body can do so over the exact bytes that were
+ * received.
+ */
+export async function readRawBody(
   request: Request,
   maximumBytes: number,
-  expectedMediaType: "application/json" | "application/merge-patch+json" = "application/json",
-): Promise<unknown> {
-  const contentType = request.headers.get("content-type");
-  const mediaTypePattern = expectedMediaType === "application/json"
-    ? /^application\/json(?:\s*;|$)/i
-    : /^application\/merge-patch\+json(?:\s*;|$)/i;
-  if (!contentType || !mediaTypePattern.test(contentType)) {
-    throw new ApiFailure(
-      415,
-      "UNSUPPORTED_MEDIA_TYPE",
-      "A JSON request body is required.",
-    );
-  }
-
+  missingBodyMessage = "A request body is required.",
+): Promise<Uint8Array> {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
     if (!/^(0|[1-9]\d*)$/.test(contentLength)) {
@@ -95,7 +92,7 @@ export async function readJsonBody(
   }
 
   const reader = request.body?.getReader();
-  if (!reader) throw new ApiFailure(400, "BAD_REQUEST", "A JSON request body is required.");
+  if (!reader) throw new ApiFailure(400, "BAD_REQUEST", missingBodyMessage);
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
@@ -119,6 +116,27 @@ export async function readJsonBody(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  return bytes;
+}
+
+export async function readJsonBody(
+  request: Request,
+  maximumBytes: number,
+  expectedMediaType: "application/json" | "application/merge-patch+json" = "application/json",
+): Promise<unknown> {
+  const contentType = request.headers.get("content-type");
+  const mediaTypePattern = expectedMediaType === "application/json"
+    ? /^application\/json(?:\s*;|$)/i
+    : /^application\/merge-patch\+json(?:\s*;|$)/i;
+  if (!contentType || !mediaTypePattern.test(contentType)) {
+    throw new ApiFailure(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "A JSON request body is required.",
+    );
+  }
+
+  const bytes = await readRawBody(request, maximumBytes, "A JSON request body is required.");
 
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

@@ -4,14 +4,15 @@ import { createHash, createPublicKey, verify as verifySignature } from "node:cry
 import { ApiFailure } from "@/lib/api-v1/errors";
 import { isSigningKeyRevoked, reserveRequestNonce } from "@/lib/api-v1/redis";
 import { getActiveSigningKey } from "./registry";
+import { BODY_LIMIT_BYTES, REQUEST_SIGNATURE_LIMITS } from "@/lib/limits";
+import { KEY_ID_PATTERN } from "@/lib/patterns";
 
-const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
 const TIMESTAMP_PATTERN = /^(0|[1-9][0-9]{0,11})$/;
-const TIMESTAMP_WINDOW_SECONDS = 300;
-const MAX_NONCE_AGE_SECONDS = 600;
-const MAX_SIGNED_BODY_BYTES = 64 * 1024;
+const TIMESTAMP_WINDOW_SECONDS = REQUEST_SIGNATURE_LIMITS.timestampWindowSeconds;
+const MAX_NONCE_AGE_SECONDS = REQUEST_SIGNATURE_LIMITS.maxNonceAgeSeconds;
+const MAX_SIGNED_BODY_BYTES = BODY_LIMIT_BYTES.signedRequest;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 function authenticationFailure(): ApiFailure {

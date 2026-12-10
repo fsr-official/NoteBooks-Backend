@@ -6,17 +6,14 @@ import { Ratelimit } from "@upstash/ratelimit";
 import { ApiFailure } from "@/lib/api-v1/errors";
 import { getRedisClient } from "@/lib/api-v1/redis";
 import type { ApiClientRecord, ClientRateLimit } from "./types";
+import {
+  IP_RATE_LIMIT as IP_RATE_LIMIT_VALUES,
+  UPSTREAM_TIMEOUT_MS,
+  USER_RATE_LIMIT as USER_RATE_LIMIT_VALUES,
+} from "@/lib/limits";
 
-const IP_RATE_LIMIT: ClientRateLimit = {
-  requests: 300,
-  windowSeconds: 60,
-  burst: 60,
-};
-const USER_RATE_LIMIT: ClientRateLimit = {
-  requests: 120,
-  windowSeconds: 60,
-  burst: 30,
-};
+const IP_RATE_LIMIT: ClientRateLimit = IP_RATE_LIMIT_VALUES;
+const USER_RATE_LIMIT: ClientRateLimit = USER_RATE_LIMIT_VALUES;
 
 async function enforceLimit(
   kind: "client" | "ip" | "user",
@@ -33,7 +30,7 @@ async function enforceLimit(
         config.burst,
       ),
       prefix: `notebooks:backend:api:v1:rate:${kind}`,
-      timeout: 1_000,
+      timeout: UPSTREAM_TIMEOUT_MS.rateLimiter,
       ephemeralCache: false,
     });
     result = await limiter.limit(identifier);

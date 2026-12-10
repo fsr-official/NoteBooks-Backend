@@ -1,4 +1,7 @@
-const SEMVER_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/;
+
+import { SEMVER_PATTERN as CENTRAL_SEMVER_PATTERN } from "@/lib/patterns";
+
+const SEMVER_PATTERN = CENTRAL_SEMVER_PATTERN;
 
 export function isSemVer(value: unknown): value is string {
   return typeof value === "string"

@@ -2,25 +2,9 @@ import { getMedia } from "@/lib/api-v1/routes";
 import { ApiFailure, withApiErrors } from "@/lib/api-v1/errors";
 import { handleCorsPreflight } from "@/lib/auth/cors";
 import { withPublicClient } from "@/lib/auth/public-route";
+import { getRawPathname, inspectRawPath } from "@/lib/raw-path";
 
 export const runtime = "nodejs";
-
-function getRawPathname(requestUrl: string): string | null {
-  const schemeEnd = requestUrl.indexOf("://");
-  if (schemeEnd < 1) return null;
-  const authorityStart = schemeEnd + 3;
-  const pathStart = requestUrl.indexOf("/", authorityStart);
-  const queryStart = requestUrl.indexOf("?", authorityStart);
-  const fragmentStart = requestUrl.indexOf("#", authorityStart);
-  const delimiters = [queryStart, fragmentStart].filter((index) => index >= 0);
-  const firstDelimiter = delimiters.length > 0 ? Math.min(...delimiters) : requestUrl.length;
-
-  if (pathStart < 0 || pathStart >= firstDelimiter) return "/";
-  const pathEnd = delimiters.length > 0
-    ? Math.min(...delimiters.filter((index) => index > pathStart))
-    : requestUrl.length;
-  return requestUrl.slice(pathStart, pathEnd);
-}
 
 function validateRawMediaPath(requestUrl: string): void {
   const pathname = getRawPathname(requestUrl);
@@ -29,22 +13,16 @@ function validateRawMediaPath(requestUrl: string): void {
     throw new ApiFailure(400, "BAD_REQUEST", "The media path is invalid.");
   }
 
-  const rawPath = pathname.slice(prefix.length);
-  if (/%(?:2f|5c)/i.test(rawPath)) {
+  const inspection = inspectRawPath(pathname.slice(prefix.length));
+  if (inspection.ok) return;
+
+  if (inspection.problem === "encoded-separator") {
     throw new ApiFailure(400, "BAD_REQUEST", "Encoded path separators are not allowed.");
   }
-
-  for (const segment of rawPath.split("/")) {
-    let decodedSegment: string;
-    try {
-      decodedSegment = decodeURIComponent(segment);
-    } catch {
-      throw new ApiFailure(400, "BAD_REQUEST", "The media path encoding is invalid.");
-    }
-    if (decodedSegment === "." || decodedSegment === "..") {
-      throw new ApiFailure(400, "BAD_REQUEST", "Dot segments are not allowed.");
-    }
+  if (inspection.problem === "invalid-encoding") {
+    throw new ApiFailure(400, "BAD_REQUEST", "The media path encoding is invalid.");
   }
+  throw new ApiFailure(400, "BAD_REQUEST", "Dot segments are not allowed.");
 }
 
 export async function GET(

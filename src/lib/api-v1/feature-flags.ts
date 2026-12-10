@@ -1,4 +1,5 @@
 import "server-only";
+import { COMMIT_SHA_PATTERN as CENTRAL_COMMIT_SHA_PATTERN } from "@/lib/patterns";
 
 import { ApiFailure } from "./errors";
 import { isSemVer } from "./semver";
@@ -19,7 +20,7 @@ type MdxRuntimeConfig = {
   trustedMdxRepositories: string[];
 };
 
-const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const COMMIT_SHA_PATTERN = CENTRAL_COMMIT_SHA_PATTERN;
 const REPOSITORY_PATTERN = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 
 function parseFlags(value: unknown): FeatureFlags {

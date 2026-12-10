@@ -15,6 +15,7 @@ import {
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import type { MDXComponents } from "mdx/types";
 import { ApiFailure } from "./errors";
+import { CACHE_CONTROL, MDX_LIMITS } from "@/lib/limits";
 import {
   fetchIndexedPublicMdxSource,
   resolveIndexedPublicMdxFile,
@@ -62,9 +63,9 @@ type RenderState = {
 type MdxComponentProps = { children?: ReactNode; [key: string]: unknown };
 type CompiledCacheEntry = { code: string; bytes: number };
 
-const MAX_COMPILED_CACHE_ENTRIES = 64;
-const MAX_COMPILED_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_RENDERED_HTML_BYTES = 8 * 1024 * 1024;
+const MAX_COMPILED_CACHE_ENTRIES = MDX_LIMITS.compiledCacheEntries;
+const MAX_COMPILED_CACHE_BYTES = MDX_LIMITS.compiledCacheBytes;
+const MAX_RENDERED_HTML_BYTES = MDX_LIMITS.renderedHtmlBytes;
 const compiledCache = new Map<string, CompiledCacheEntry>();
 let compiledCacheBytes = 0;
 
@@ -407,11 +408,11 @@ export async function renderPublicMdx(
 export async function getPublicMdx(request: Request): Promise<Response> {
   const indexed = await resolveIndexedPublicMdxFile(request);
   if (!indexed.repository.mdxStyledRendering) {
-    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    return new Response(null, { status: 204, headers: { "Cache-Control": CACHE_CONTROL.noStore } });
   }
   const flags = await getMdxRuntimeConfig();
   if (!flags.mdxEnabled) {
-    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    return new Response(null, { status: 204, headers: { "Cache-Control": CACHE_CONTROL.noStore } });
   }
   if (!flags.trustedMdxRepositories.includes(`${indexed.owner}/${indexed.repo}`.toLowerCase())) {
     throw new ApiFailure(403, "FORBIDDEN", "MDX rendering is not enabled for this repository.");
@@ -436,7 +437,7 @@ export async function getPublicMdx(request: Request): Promise<Response> {
     ...rendered,
   };
   const headers = new Headers({
-    "Cache-Control": "no-store",
+    "Cache-Control": CACHE_CONTROL.noStore,
     "X-Content-Type-Options": "nosniff",
     "X-File-SHA": indexed.file.fileSha,
     "X-Repository": `${indexed.owner}/${indexed.repo}`,

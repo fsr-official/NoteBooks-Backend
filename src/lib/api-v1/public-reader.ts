@@ -10,10 +10,11 @@ import { ApiFailure } from "./errors";
 import { validateConditionalHeader } from "./responses";
 import { PUBLIC_CACHE_CONTROL } from "./responses";
 import { getPublicRepositoryIndex, getPublicTreeIndex, type PublicFileRecord, type PublicRepositoryRecord } from "./public-indexes";
+import { UPSTREAM_LIMIT_BYTES, UPSTREAM_TIMEOUT_MS } from "@/lib/limits";
 
-const TEXT_LIMIT = 2 * 1024 * 1024;
-const HTML_LIMIT = 8 * 1024 * 1024;
-const MEDIA_LIMIT = 32 * 1024 * 1024;
+const TEXT_LIMIT = UPSTREAM_LIMIT_BYTES.publicText;
+const HTML_LIMIT = UPSTREAM_LIMIT_BYTES.publicHtml;
+const MEDIA_LIMIT = UPSTREAM_LIMIT_BYTES.publicMedia;
 const SHA1_PATTERN = /^[a-f0-9]{40}$/;
 
 const MEDIA_TYPES: Record<string, string> = {
@@ -215,7 +216,7 @@ async function fetchRaw(
 export async function fetchIndexedPublicMdxSource(
   indexed: IndexedPublicMdxFile,
 ): Promise<string> {
-  const bytes = await fetchRaw(indexed.repository, indexed.file, TEXT_LIMIT, 15_000, "The indexed MDX source");
+  const bytes = await fetchRaw(indexed.repository, indexed.file, TEXT_LIMIT, UPSTREAM_TIMEOUT_MS.publicText, "The indexed MDX source");
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -248,7 +249,7 @@ export async function getIndexedPublicText(request: Request): Promise<Response> 
   const contentType = textType(path, repository.mdxStyledRendering);
   if (!contentType) throw new ApiFailure(415, "UNSUPPORTED_MEDIA_TYPE", "The indexed file type is not supported.");
   const maximum = /\.html$/i.test(path) ? HTML_LIMIT : TEXT_LIMIT;
-  const bytes = await fetchRaw(repository, file, maximum, 15_000, "The indexed text");
+  const bytes = await fetchRaw(repository, file, maximum, UPSTREAM_TIMEOUT_MS.publicText, "The indexed text");
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -351,7 +352,7 @@ async function fetchLfsObject(
     response = await fetch(lfsUrl(repository, file, pointer.oid), {
       headers,
       redirect: "error",
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.publicIndex),
     });
   } catch {
     throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The media source could not be reached.");
@@ -513,7 +514,7 @@ export async function getIndexedPublicMedia(request: Request, head = false): Pro
   const contentType = mediaTypeForPath(path);
   if (!contentType) throw new ApiFailure(415, "UNSUPPORTED_MEDIA_TYPE", "The indexed file type is not supported.");
 
-  const raw = await fetchRaw(repository, file, MEDIA_LIMIT, 20_000, "The indexed media");
+  const raw = await fetchRaw(repository, file, MEDIA_LIMIT, UPSTREAM_TIMEOUT_MS.publicMedia, "The indexed media");
   const lfs = parseLfsPointer(raw);
   if (!lfs && resemblesLfsPointer(raw)) {
     throw new ApiFailure(502, "UPSTREAM_UNVERIFIED", "The Git LFS pointer is malformed.");

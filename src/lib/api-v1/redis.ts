@@ -1,5 +1,6 @@
 import { Redis } from "@upstash/redis";
 import { ApiFailure } from "./errors";
+import { CACHE_TTL_SECONDS } from "@/lib/limits";
 
 const CACHE_PREFIX = "notebooks:backend:api:v1:verified-content:";
 let redisClient: Redis | null = null;
@@ -36,7 +37,7 @@ export async function reserveRequestNonce(
 ): Promise<boolean> {
   const key = `notebooks:backend:api:v1:auth:nonce:${clientId}:${keyId}:${nonce}`;
   try {
-    return await getRedisClient().set(key, "1", { nx: true, ex: 600 }) === "OK";
+    return await getRedisClient().set(key, "1", { nx: true, ex: CACHE_TTL_SECONDS.requestNonce }) === "OK";
   } catch (error) {
     if (error instanceof ApiFailure) throw error;
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "Request authentication is unavailable.");
@@ -98,7 +99,7 @@ export async function readCachedBytes(sha256: string): Promise<Uint8Array | null
 export async function cacheVerifiedBytes(sha256: string, bytes: Uint8Array): Promise<void> {
   try {
     await getRedisClient().set(`${CACHE_PREFIX}${sha256}`, Buffer.from(bytes).toString("base64"), {
-      ex: 60 * 60 * 24,
+      ex: CACHE_TTL_SECONDS.verifiedContent,
     });
   } catch {
     // A verified upstream response remains usable when the cache is unavailable.

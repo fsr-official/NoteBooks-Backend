@@ -6,14 +6,22 @@ import { ApiFailure, readJsonBody } from "./errors";
 import { getRedisClient } from "./redis";
 import { getTrustedClientIp } from "@/lib/auth/rate-limit";
 import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
+import {
+  AI_CHAT_LIMITS,
+  AI_CHAT_RATE_POLICIES,
+  BODY_LIMIT_BYTES,
+  CACHE_CONTROL,
+  REQUEST_LOCK_TTL_MS,
+  UPSTREAM_LIMIT_BYTES,
+  UPSTREAM_TIMEOUT_MS,
+} from "@/lib/limits";
 
-const MAX_BODY_BYTES = 64 * 1024;
-const MAX_HISTORY_COUNT = 6;
-const MAX_HISTORY_CONTENT = 12_000;
-const MAX_CONTEXT_COUNT = 8;
-const MAX_CONTEXT_TEXT = 12_000;
-const MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024;
-const REQUEST_LOCK_TTL_MS = 180_000;
+const MAX_BODY_BYTES = BODY_LIMIT_BYTES.aiChat;
+const MAX_HISTORY_COUNT = AI_CHAT_LIMITS.historyCount;
+const MAX_HISTORY_CONTENT = AI_CHAT_LIMITS.historyContentLength;
+const MAX_CONTEXT_COUNT = AI_CHAT_LIMITS.contextCount;
+const MAX_CONTEXT_TEXT = AI_CHAT_LIMITS.contextTextLength;
+const MAX_PROVIDER_RESPONSE_BYTES = UPSTREAM_LIMIT_BYTES.aiProviderResponse;
 const REQUEST_LOCK_PREFIX = "notebooks:ai-chat-inflight:v1";
 const RELEASE_LOCK_SCRIPT = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -286,11 +294,7 @@ async function consumeRateLimit(
   scope: "account" | "anonymous-ip" | "anonymous-browser",
   identifier: string,
 ): Promise<number> {
-  const policies = {
-    account: [{ limit: 12, window: "15 m" }, { limit: 60, window: "1 d" }],
-    "anonymous-ip": [{ limit: 6, window: "15 m" }, { limit: 20, window: "1 d" }],
-    "anonymous-browser": [{ limit: 10, window: "15 m" }, { limit: 35, window: "1 d" }],
-  } as const;
+  const policies = AI_CHAT_RATE_POLICIES;
 
   let results;
   try {
@@ -332,7 +336,7 @@ async function acquireRequestLock(
   const token = randomUUID();
   let acquired: string | null;
   try {
-    acquired = await getRedisClient().set(key, token, { nx: true, px: REQUEST_LOCK_TTL_MS });
+    acquired = await getRedisClient().set(key, token, { nx: true, px: REQUEST_LOCK_TTL_MS.aiChat });
   } catch {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "AI chat protection is unavailable.");
   }
@@ -414,7 +418,7 @@ async function completeGroqChat(
         ...("reasoningEffort" in tier ? { reasoning_effort: tier.reasoningEffort } : {}),
         ...(input.webSearch ? { tools: [{ type: "browser_search" }], tool_choice: "auto" } : {}),
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.aiProvider),
       cache: "no-store",
     });
   } catch {
@@ -550,7 +554,7 @@ export async function postAiChat(
       },
       model: result.model,
       tier: input.tier,
-    }, { headers: { "Cache-Control": "no-store" } });
+    }, { headers: { "Cache-Control": CACHE_CONTROL.noStore } });
   } finally {
     await releaseLock();
   }

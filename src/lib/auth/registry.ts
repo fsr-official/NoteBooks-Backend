@@ -3,13 +3,11 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { ApiFailure } from "@/lib/api-v1/errors";
 import { getSupabaseServiceClient } from "./supabase-clients";
+import { CLIENT_ID_PATTERN, FINGERPRINT_PATTERN, KEY_ID_PATTERN, PUBLIC_KEY_PATTERN } from "@/lib/patterns";
 import { CLIENT_SCOPES } from "./types";
 import type { ApiClientRecord, ClientScope } from "./types";
 
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
-const FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
+
 
 type SigningKey = {
   clientId: string;

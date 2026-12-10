@@ -3,16 +3,19 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { ApiFailure, readJsonBody } from "./errors";
 import { getSupabaseServiceClient } from "@/lib/auth/supabase-clients";
+import { BODY_LIMIT_BYTES, CACHE_CONTROL } from "@/lib/limits";
+import {
+  ACCOUNT_ID_PATTERN,
+  ETAG_LIST_PATTERN,
+  ETAG_PATTERN,
+  GENERATED_ACCOUNT_ID_PATTERN,
+  SESSION_ID_PATTERN,
+} from "@/lib/patterns";
 
-const PRIVATE_CACHE = "private, no-store";
-const PROGRESS_BODY_LIMIT = 64 * 1024;
-const SETTINGS_BODY_LIMIT = 16 * 1024;
-const ACCOUNT_BODY_LIMIT = 64 * 1024;
-const ACCOUNT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,31}$/;
-const GENERATED_ACCOUNT_ID_PATTERN = /^user-[0-9a-f]{12}$/;
-const SESSION_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const ETAG_PATTERN = /^"[\x21\x23-\x7e]*"$/;
-const ETAG_LIST_PATTERN = /^(?:\*|(?:W\/)?"[\x21\x23-\x7e]*")(?:\s*,\s*(?:W\/)?"[\x21\x23-\x7e]*")*$/;
+const PRIVATE_CACHE = CACHE_CONTROL.privateNoStore;
+const PROGRESS_BODY_LIMIT = BODY_LIMIT_BYTES.progress;
+const SETTINGS_BODY_LIMIT = BODY_LIMIT_BYTES.settings;
+const ACCOUNT_BODY_LIMIT = BODY_LIMIT_BYTES.account;
 
 type UserStateKind = "progress" | "settings";
 type StateRow = {
