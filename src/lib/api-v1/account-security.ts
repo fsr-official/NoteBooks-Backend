@@ -37,7 +37,7 @@ function actionFor(value: unknown): AuthRateLimitAction | null {
   return value as AuthRateLimitAction;
 }
 
-async function consumeAuthRateLimit(
+export async function consumeAuthRateLimit(
   action: AuthRateLimitAction,
   identifier: string,
 ): Promise<{ allowed: boolean; limit: number; remaining: number; retryAfterSeconds: number }> {
@@ -108,7 +108,7 @@ export async function postAuthRateLimit(request: Request): Promise<Response> {
   return Response.json({ allowed: true }, { headers });
 }
 
-async function verifyTurnstileToken(token: string): Promise<{
+export async function verifyTurnstileToken(token: string): Promise<{
   success: boolean;
   action?: string;
   hostname?: string;
