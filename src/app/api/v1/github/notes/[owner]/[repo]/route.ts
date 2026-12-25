@@ -1,4 +1,5 @@
 import { handleCorsPreflight } from "@/lib/auth/cors";
+import { ApiFailure } from "@/lib/api-v1/errors";
 import { jsonRepresentation } from "@/lib/api-v1/responses";
 import { requireUserBearer } from "@/lib/auth/authorization";
 import { withClientAuthentication } from "@/lib/auth/public-route";
@@ -7,8 +8,8 @@ import { getGitHubToken, fetchGitHubContent } from "@/lib/api-v1/auth-ops";
 export const runtime = "nodejs";
 
 export async function GET(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const { searchParams } = new URL(request.url);
     const owner = searchParams.get("owner");
     const repo = searchParams.get("repo");

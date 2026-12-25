@@ -8,8 +8,8 @@ import { proxySignout } from "@/lib/api-v1/auth-ops";
 export const runtime = "nodejs";
 
 export async function POST(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const userId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: userId } = await requireUserBearer(request, client);
     const authorization = request.headers.get("authorization");
     const match = authorization && /^Bearer ([A-Za-z0-9._~-]+)$/i.exec(authorization);
     if (!match) {

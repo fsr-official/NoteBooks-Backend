@@ -8,8 +8,8 @@ import { proxyRefresh } from "@/lib/api-v1/auth-ops";
 export const runtime = "nodejs";
 
 export async function POST(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    await requireUserBearer(request, client);
     const body = await readJsonBody(request, 64 * 1024);
     const session = await proxyRefresh(body);
     return jsonRepresentation(

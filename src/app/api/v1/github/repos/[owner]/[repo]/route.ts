@@ -8,8 +8,8 @@ import { removeGitHubRepo, toggleGitHubRepo } from "@/lib/api-v1/auth-ops";
 export const runtime = "nodejs";
 
 export async function DELETE(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const { searchParams } = new URL(request.url);
     const owner = searchParams.get("owner");
     const repo = searchParams.get("repo");
@@ -22,8 +22,8 @@ export async function DELETE(request: Request): Promise<Response> {
 }
 
 export async function PATCH(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const { searchParams } = new URL(request.url);
     const owner = searchParams.get("owner");
     const repo = searchParams.get("repo");
@@ -31,15 +31,14 @@ export async function PATCH(request: Request): Promise<Response> {
       throw new ApiFailure(422, "VALIDATION_FAILED", "owner and repo query parameters are required.");
     }
     const body = await readJsonBody(request, 256);
-    if (
-      typeof body !== "object"
-      || body === null
-      || Array.isArray(body)
-      || typeof (body as Record<string, unknown>).isEnabled !== "boolean"
-    ) {
+    const isEnabled =
+      typeof body === "object" && body !== null && !Array.isArray(body)
+        ? (body as Record<string, unknown>).isEnabled
+        : undefined;
+    if (typeof isEnabled !== "boolean") {
       throw new ApiFailure(422, "VALIDATION_FAILED", "isEnabled (boolean) is required.");
     }
-    await toggleGitHubRepo(authUserId, `${owner}/${repo}`, owner, repo, (body as Record<string, unknown>).isEnabled);
+    await toggleGitHubRepo(authUserId, `${owner}/${repo}`, owner, repo, isEnabled);
     return jsonRepresentation(request, { ok: true }, "no-store");
   });
 }

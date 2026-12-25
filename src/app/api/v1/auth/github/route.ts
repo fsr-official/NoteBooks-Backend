@@ -22,8 +22,8 @@ function githubCodeBody(value: unknown): string {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const code = githubCodeBody(await readJsonBody(request, 1024));
     const { accessToken } = await exchangeGitHubCode(code);
 

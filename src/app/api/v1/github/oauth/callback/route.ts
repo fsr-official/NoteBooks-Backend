@@ -9,14 +9,15 @@ export const runtime = "nodejs";
 const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET?.trim();
 const APP_BASE_URL = process.env.APP_BASE_URL?.trim();
 
-function requireGitHubAppConfig(): void {
+function requireGitHubAppConfig(): { appBaseUrl: string } {
   if (!GITHUB_CLIENT_SECRET || !APP_BASE_URL) {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "GitHub OAuth is not configured on this server.");
   }
+  return { appBaseUrl: APP_BASE_URL };
 }
 
 export async function GET(request: Request): Promise<Response> {
-  requireGitHubAppConfig();
+  const { appBaseUrl } = requireGitHubAppConfig();
 
   const { searchParams } = new URL(request.url);
   const code = searchParams.get("code");
@@ -24,7 +25,7 @@ export async function GET(request: Request): Promise<Response> {
   const error = searchParams.get("error");
 
   if (error) {
-    const redirectUrl = new URL(APP_BASE_URL);
+    const redirectUrl = new URL(appBaseUrl);
     redirectUrl.pathname = "/auth/github/callback";
     redirectUrl.searchParams.set("error", error);
     redirectUrl.searchParams.set("next", "/");
@@ -63,14 +64,14 @@ export async function GET(request: Request): Promise<Response> {
       cache: "no-store",
     });
   } catch {
-    const redirectUrl = new URL(APP_BASE_URL);
+    const redirectUrl = new URL(appBaseUrl);
     redirectUrl.pathname = "/auth/github/callback";
     redirectUrl.searchParams.set("error", "github_fetch_failed");
     redirectUrl.searchParams.set("next", state.next);
     return Response.redirect(redirectUrl.toString());
   }
   if (!ghResponse.ok) {
-    const redirectUrl = new URL(APP_BASE_URL);
+    const redirectUrl = new URL(appBaseUrl);
     redirectUrl.pathname = "/auth/github/callback";
     redirectUrl.searchParams.set("error", "github_fetch_failed");
     redirectUrl.searchParams.set("next", state.next);
@@ -80,7 +81,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     ghUser = await ghResponse.json();
   } catch {
-    const redirectUrl = new URL(APP_BASE_URL);
+    const redirectUrl = new URL(appBaseUrl);
     redirectUrl.pathname = "/auth/github/callback";
     redirectUrl.searchParams.set("error", "github_fetch_failed");
     redirectUrl.searchParams.set("next", state.next);
@@ -93,7 +94,7 @@ export async function GET(request: Request): Promise<Response> {
     || typeof (ghUser as Record<string, unknown>).id !== "number"
     || typeof (ghUser as Record<string, unknown>).login !== "string"
   ) {
-    const redirectUrl = new URL(APP_BASE_URL);
+    const redirectUrl = new URL(appBaseUrl);
     redirectUrl.pathname = "/auth/github/callback";
     redirectUrl.searchParams.set("error", "github_invalid_response");
     redirectUrl.searchParams.set("next", state.next);
@@ -108,7 +109,7 @@ export async function GET(request: Request): Promise<Response> {
     user.login as string,
   );
 
-  const redirectUrl = new URL(APP_BASE_URL);
+  const redirectUrl = new URL(appBaseUrl);
   redirectUrl.pathname = "/auth/github/callback";
   redirectUrl.searchParams.set("linked", "github");
   redirectUrl.searchParams.set("next", state.next);

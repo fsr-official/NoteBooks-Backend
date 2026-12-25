@@ -47,7 +47,7 @@ function validateLoginBody(value: unknown): LoginRequest {
   ) {
     throw new ApiFailure(422, "VALIDATION_FAILED", "Email and password are required.");
   }
-  const body = value as Record<string, unknown>;
+  const body = value as { email: string; password: string };
   return { email: body.email.trim(), password: body.password };
 }
 
@@ -65,7 +65,7 @@ function validateSignupBody(value: unknown): SignupRequest {
   ) {
     throw new ApiFailure(422, "VALIDATION_FAILED", "Email, password, and captcha token are required.");
   }
-  const body = value as Record<string, unknown>;
+  const body = value as { email: string; password: string; captchaToken: string };
   return {
     email: body.email.trim(),
     password: body.password,
@@ -83,21 +83,21 @@ function validateRefreshBody(value: unknown): RefreshRequest {
   ) {
     throw new ApiFailure(422, "VALIDATION_FAILED", "A refresh token is required.");
   }
-  return { refreshToken: (value as Record<string, unknown>).refreshToken };
+  return { refreshToken: (value as { refreshToken: string }).refreshToken };
 }
 
 function validateSetPasswordBody(value: unknown): SetPasswordRequest {
+  const password = (value as Record<string, unknown> | null)?.password;
   if (
     typeof value !== "object"
     || value === null
     || Array.isArray(value)
-    || typeof (value as Record<string, unknown>).password !== "string"
-    || !(value as Record<string, unknown>).password
-    || (value as Record<string, unknown>).password.length < 8
+    || typeof password !== "string"
+    || password.length < 8
   ) {
     throw new ApiFailure(422, "VALIDATION_FAILED", "A password of at least 8 characters is required.");
   }
-  return { password: (value as Record<string, unknown>).password };
+  return { password };
 }
 
 export async function proxyLogin(body: unknown): Promise<AuthSession> {
@@ -173,7 +173,7 @@ export async function proxyRefresh(body: unknown): Promise<AuthSession> {
   const { data, error } = await supabase.auth.refreshSession({
     refresh_token: request.refreshToken,
   });
-  if (error || !data.session) {
+  if (error || !data.session || !data.user) {
     throw new ApiFailure(401, "UNAUTHORIZED", "The refresh token is invalid or expired.");
   }
   return {
@@ -185,8 +185,9 @@ export async function proxyRefresh(body: unknown): Promise<AuthSession> {
 }
 
 export async function proxySignout(accessToken: string): Promise<void> {
-  const supabase = getSupabaseAuthClient();
-  const { error } = await supabase.auth.signOut({ headers: { Authorization: `Bearer ${accessToken}` } });
+  // The user-scoped client cannot take a bearer header anymore; revoke the session via the admin API.
+  const service = getSupabaseServiceClient();
+  const { error } = await service.auth.admin.signOut(accessToken, "local");
   if (error) {
     throw new ApiFailure(401, "UNAUTHORIZED", "Unable to sign out.");
   }
@@ -204,11 +205,10 @@ export async function verifyUserBearer(request: Request): Promise<string> {
 
 export async function proxySetPassword(accessToken: string, body: unknown): Promise<void> {
   const request = validateSetPasswordBody(body);
-  const supabase = getSupabaseAuthClient();
-  const { error } = await supabase.auth.updateUser(
-    { password: request.password },
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  );
+  // user-scoped updateUser() no longer accepts a bearer header; resolve the user from the JWT, then update via the admin API.
+  const claims = await verifySupabaseJwt(accessToken);
+  const service = getSupabaseServiceClient();
+  const { error } = await service.auth.admin.updateUserById(claims.sub, { password: request.password });
   if (error) {
     throw new ApiFailure(400, "VALIDATION_FAILED", "Unable to update password.");
   }
@@ -221,7 +221,7 @@ export async function getCurrentUser(accessToken: string): Promise<{
   appMetadata: Record<string, unknown> | null;
 }> {
   const supabase = getSupabaseAuthClient();
-  const { data, error } = await supabase.auth.getUser({ headers: { Authorization: `Bearer ${accessToken}` } });
+  const { data, error } = await supabase.auth.getUser(accessToken);
   if (error || !data.user) {
     throw new ApiFailure(401, "UNAUTHORIZED", "Unable to verify the signed-in account.");
   }
@@ -357,7 +357,7 @@ export async function listGitHubRepos(accessToken: string): Promise<Array<{
     .filter((item): item is Record<string, unknown> => isRecord(item))
     .map((item) => ({
       repoFullName: String(item.full_name ?? ""),
-      repoOwner: String(item.owner?.login ?? ""),
+      repoOwner: String(isRecord(item.owner) ? item.owner.login ?? "" : ""),
       repoName: String(item.name ?? ""),
     }))
     .filter((item) => item.repoFullName.length > 0 && item.repoOwner.length > 0 && item.repoName.length > 0);

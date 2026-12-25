@@ -21,7 +21,7 @@ function repoBody(value: unknown): { repoFullName: string; repoOwner: string; re
   ) {
     throw new ApiFailure(422, "VALIDATION_FAILED", "repoFullName, repoOwner, and repoName are required.");
   }
-  const body = value as Record<string, unknown>;
+  const body = value as { repoFullName: string; repoOwner: string; repoName: string };
   return {
     repoFullName: body.repoFullName.trim(),
     repoOwner: body.repoOwner.trim(),
@@ -30,16 +30,16 @@ function repoBody(value: unknown): { repoFullName: string; repoOwner: string; re
 }
 
 export async function GET(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const repos = await listUserGitHubRepos(authUserId);
     return jsonRepresentation(request, { repos }, "no-store");
   });
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return withClientAuthentication(request, ["user:data"], async () => {
-    const authUserId = await requireUserBearer(request);
+  return withClientAuthentication(request, ["user:data"], async (client) => {
+    const { id: authUserId } = await requireUserBearer(request, client);
     const body = repoBody(await readJsonBody(request, 4096));
     await addGitHubRepo(authUserId, body.repoFullName, body.repoOwner, body.repoName);
     return jsonRepresentation(

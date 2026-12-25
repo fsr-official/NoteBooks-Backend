@@ -74,10 +74,12 @@ vi.mock("@/lib/api-v1/feature-flags", () => ({
   getPublicFeatureFlags: featureFlagState.getPublicFeatureFlags,
 }));
 
-const DEVELOPERS_COMMIT = "99f331b1813036b758bfe29ab6e0c452a6785245";
+// Pinned to the sibling NoteBooks-Developers checkout's HEAD. To re-pin: update
+// DEVELOPERS_COMMIT to `git -C ../NoteBooks-Developers rev-parse HEAD` and re-run this suite.
+const DEVELOPERS_COMMIT = "39587b98eb37e0dd8fc13f03394ff2bc29bc3e6b";
 const DEVELOPERS_API_ROOT = resolve(
   process.cwd(),
-  "../../NoteBooks-Developers.worktrees/20261129-1901-v26-electron-ae5794a-integration-c-id-media-repair/src/api/v1",
+  "../NoteBooks-Developers/src/api/v1",
 );
 const REDIS_KEYS = {
   catalog: "notebooks:backend:api:v1:catalog",
