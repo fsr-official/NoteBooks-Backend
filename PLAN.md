@@ -1,6 +1,6 @@
 # NoteBooks-Backend — operating playbook
 
-**State (2026-12-21):** `main` @ `2539195` — committed tree aligned with origin/main. **Untracked WIP exists** — do not commit it without a decision (see below). Workspace plan home: [`../plans/INDEX.md`](../plans/INDEX.md).
+**State (2026-12-25):** implementation lives on branch `agent/20261225-repo-reconciliation-qstash` (@ `2515194`, merged to main and pushed 2026-12-25). **Untracked WIP exists** — do not commit it without a decision (see below). Workspace plan home: [`../plans/INDEX.md`](../plans/INDEX.md).
 
 ## State snapshot
 
@@ -8,7 +8,7 @@
 - Repo is **mid Supabase → Backend port**. Client is at `1c320c7` on `main`.
 - Untracked files at root (do NOT `git add -A`): `src/app/status/` (+ `page.module.css`), `src/lib/status/`, `AGENTS.md` (untracked — likely auto-generated), `supabase/migrations/20261217000000_github_notes_access.sql`. **Need an owner decision: commit as a separate commit or remove.** See Open items in the workspace plan.
 - Backend already has the GitHub OAuth/notes routes (`src/app/api/v1/auth/github/*`, `/api/v1/github/repos/*`, `/api/v1/github/notes/*`, `/api/v1/auth/captcha`, `/api/v1/feature-flags` from commit `2539195`).
-- Known gap: **no** `/api/cron/repository-reconciliation` or `/api/workflows/repository-update` — the Client's cron workflow was removed on 2026-12-20 because neither endpoint exists. Revive by implementing both routes here first.
+- Worker **implemented** 2026-12-25 (Path B, `agent/20261225-repo-reconciliation-qstash`, commit `2515194`): `POST /api/workflows/repository-update` verifies QStash signature, dedups redeliveries, 5-slot Redis semaphore (429 + `Retry-After: 30`), Octokit sync with `GITHUB_APP_TOKEN`, 502 when all targets fail so QStash retries. `/api/cron/repository-reconciliation` and `src/workflows/*` (Vercel Workflow) were **removed**. **Gap remaining: nothing enqueues jobs** — no GitHub webhook, no QStash Schedule, no admin trigger exists; the Client's enqueue layer has no callers. Decision needed before any E2E run. `vercel.ts` cron entry removed; `@workflow/*` deps dropped; `@upstash/qstash@^2.13.0` added. Merged to main and pushed 2026-12-25.
 
 ## Versions / pins
 
@@ -20,11 +20,11 @@
 | next | `16.4.6` |
 | react | `19.3.1` |
 | typescript | `5.9.3` |
-| `@supabase/supabase-js` | `2.100.0` — **mismatched with Client's `^2.119.0`**; reconcile before Supabase work begins |
+| `@supabase/supabase-js` | `^2.120.1` — aligned with Client (`^2.119.0`) on the 2.12x line; fine for Supabase work |
 | `@mdx-js/mdx` / katex / rehype-katex | `3.1.1` / `0.19.1` / `7.0.1` |
 | Tests | vitest 3.2.4 (`vitest run --passWithNoTests`) |
 
-Env (from `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `KV_REST_API_URL`/`KV_REST_API_TOKEN`, `QSTASH_*`, `APP_BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TURNSTILE_SECRET_KEY`/`TURNSTILE_SITE_KEY`, `DESMOS_API_KEY`, GitHub OAuth (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`/`GITHUB_REDIRECT_URI`), optional `GROQ_API_KEY_*`. Never commit `.env.local`.
+Env (from `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `KV_REST_API_URL`/`KV_REST_API_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`/`QSTASH_NEXT_SIGNING_KEY` (worker signature verification; both required), `REPOSITORY_UPDATE_WORKER_URL` (worker's public URL; falls back to `APP_BASE_URL` + path; required in production), `GITHUB_APP_TOKEN` (read-only token for reconciliation sync), `APP_BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TURNSTILE_SECRET_KEY`/`TURNSTILE_SITE_KEY`, `DESMOS_API_KEY`, GitHub OAuth (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`/`GITHUB_REDIRECT_URI`), optional `GROQ_API_KEY_*`. Never commit `.env.local`.
 
 ## E2E test playbook
 
@@ -54,4 +54,6 @@ Supabase section (deferred to a later session — stub): `supabase migration lis
 | Date | Commands | Result | Notes |
 |---|---|---|---|
 | 2026-12-21 | `pnpm typecheck` baseline | record on first run | committed tree; WIP excluded |
-| | | | |
+| 2026-12-25 | `pnpm test` | **175/175 pass** (15 files) | `agent/20261225-repo-reconciliation-qstash` @ `2515194`; includes new `test/api-v1/workflow-repository-update.test.ts` (11 worker tests) |
+| 2026-12-25 | `pnpm typecheck` | clean (`tsc --noEmit`, exit 0) | fixed pre-existing supabase-js 2.120 type errors (auth-ops.ts, all `requireUserBearer` call sites, oauth/callback narrowing) |
+| 2026-12-25 | live deploy | **not run** | branch not merged/pushed; nothing enqueues jobs yet — enqueuer decision pending; see `../plans/repository-reconciliation.md` |
