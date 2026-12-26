@@ -29,18 +29,20 @@ Env (from `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE
 ## E2E test playbook
 
 Prerequisites:
-- Supabase account exists (staging/isolated); migrations applied; `supabase/migrations/20261217000000_github_notes_access.sql` (untracked) landed or decision recorded — `/api/v1/github/*` is not usable end-to-end until it is.
+- Supabase account exists (staging/isolated); migrations applied — `supabase/migrations/20261217000000_github_notes_access.sql` decision recorded and **already applied to remote Supabase project** (tables `api_github_tokens`, `api_github_repos` exist with RLS; `/api/v1/github/*` usable end-to-end once enqueuer wired).
 - `pnpm install` → `pnpm test` → `pnpm typecheck` → `pnpm build` — record counts.
+- Enqueuer decided: **GitHub webhook → enqueue** (Client's `enqueueRepositoryUpdate`/`queueRepositoryUpdates` wired to GitHub webhook push events). Backend-side webhook wiring still pending (Phase 4).
 
 Smoke (curl, against the running instance):
 - Public: `GET /api/v1/health`, `/api/v1/version`, `/api/v1/catalog`, `/api/v1/public-content` (cached).
-- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`.
+- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`. **Blocked: no disposable test user exists in backend Supabase auth.**
 - GitHub routes (after migration landed + disposable GitHub app): `/api/v1/github/oauth/url` → callback → `/api/v1/github/repos` → `/api/v1/github/notes/[owner]/[repo]`.
-- Confirm CORS allowlist rejects unknown origins; confirm rate limits trigger per client.
+- Confirm CORS allowlist rejects unknown origins — **RESOLVED**: production `CORS_ALLOWED_ORIGINS` = `https://notebooks-client.vercel.app,http://localhost:3127`.
+- Confirm rate limits trigger per client.
 
 Contract check (every E2E run): compare `src/app/api/v1/**/route.ts` route inventory and each route's response shape against `../plans/backend-contract.md` and `NoteBooks-Developers/src/api/v1/openapi.json`. Note mismatches in the Verification log.
 
-Supabase section (deferred to a later session — stub): `supabase migration list` → `supabase test db` → migration `20261217000000_github_notes_access.sql` → verify `/api/v1/github/*`. Use Supabase MCP tools only after explicit go-ahead.
+Supabase section: `supabase migration list` → `supabase test db` → migration `20261217000000_github_notes_access.sql` → verify `/api/v1/github/*`. Use Supabase MCP tools only after explicit go-ahead. Migration `20261217000000_github_notes_access.sql` already applied to remote project; local file remains untracked (owner decision: commit or remove).
 
 ## Upgrade playbook
 
