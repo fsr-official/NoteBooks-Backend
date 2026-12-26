@@ -13,6 +13,20 @@ This document describes how the Client (NoteBooks-Client) wires its repository-u
 - Enqueues to shards `repo-update-shard-0..4`, retries 5, dedup id keyed on `repo/branch/runId/runAttempt`, identity `source: "push"`.
 - Non-push events are acknowledged with 200 `skipped`.
 
+### 1b. GitHub webhook registration (NEW)
+
+GitHub does not auto-discover webhooks — each target repository must have a webhook registered that points at `POST /api/webhooks/github`. The backend now exposes endpoints to register and inspect these programmatically:
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/api/v1/github/repos/[owner]/[repo]/webhook` | Register a GitHub webhook (calls `POST /repos/{owner}/{repo}/hooks`) pointing to `POST /api/webhooks/github`, subscribed to `push`, using the linked user's GitHub OAuth token. Returns `alreadyRegistered: true` if a webhook with the same callback URL already exists. |
+| `GET` | `/api/v1/github/repos/[owner]/[repo]/webhook` | List existing webhooks for the repo; reports whether the backend webhook is already registered. |
+
+Auth: requires a linked GitHub account (`/api/v1/github/oauth/url` flow) and a client with `user:data` scope. The user's token must have repo admin access to create webhooks.
+
+- Requires env: `GITHUB_WEBHOOK_SECRET`, `APP_BASE_URL`
+- GitHub webhook config: `content_type: "json"`, `secret: GITHUB_WEBHOOK_SECRET`, `insecure_ssl: "0"`, `events: ["push"]`, `active: true`
+
 ### 2. Client enqueue helpers → QStash (client trigger, not yet wired)
 
 The Client exposes `enqueueRepositoryUpdate(job)` and `queueRepositoryUpdates(repositories, requestedBy)` in `src/lib/qstash.ts` / `src/lib/repository-update-queue.ts`, plus the manual entrypoint `scripts/enqueue-repository-updates.ts` (`pnpm repos:enqueue owner/repo@branch ...`). These post QStash jobs directly to the same worker the webhook uses.
@@ -37,13 +51,13 @@ Jobs failing validation are not enqueued. QStash redeliveries are deduped by mes
 
 ## What still needs wiring (Phase 4 open item)
 
-Nothing in the Client app currently calls `enqueueRepositoryUpdate` / `queueRepositoryUpdates` except the manual `repos:enqueue` script. The Client-side callers that remain pending:
+Nothing in the Client app currently calls `enqueueRepositoryUpdate` / `queueRepositoryUpdates` except the manual `repos:enqueue` script. To fully automate reconciliation:
 
-- A GitHub webhook receiver in the Client (optional — the backend webhook already covers GitHub pushes)
-- A QStash Schedule / cron caller (periodic reconciliation)
-- An admin trigger (manual enqueue from the Client UI)
+1. **Register webhooks** — For each tracked repository, call `POST /api/v1/github/repos/[owner]/[repo]/webhook` (after linking a GitHub account via OAuth) to register the backend webhook with GitHub. GitHub will then send `push` events to `POST /api/webhooks/github`, which enqueues reconciliation jobs automatically.
+2. **Client app callers** — Wire the Client's `enqueueRepositoryUpdate` / `queueRepositoryUpdates` into actual app flows (e.g., a "Reconcile now" button in the UI).
+3. **QStash Schedule / cron** — Optional periodic reconciliation trigger.
 
-Until at least one caller exists, reconciliation jobs are only enqueued manually via `pnpm repos:enqueue` or by GitHub pushes hitting `POST /api/webhooks/github` (after the GitHub repo webhook is registered with `GITHUB_WEBHOOK_SECRET` and pointed at this backend).
+Until at least one of these exists, reconciliation jobs are only enqueued manually via `pnpm repos:enqueue` or by GitHub pushes hitting `POST /api/webhooks/github` (after the GitHub repo webhook is registered with `GITHUB_WEBHOOK_SECRET` and pointed at this backend).
 
 ## Env summary
 
