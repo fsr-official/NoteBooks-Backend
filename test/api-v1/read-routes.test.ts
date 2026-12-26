@@ -76,7 +76,7 @@ vi.mock("@/lib/api-v1/feature-flags", () => ({
 
 // Pinned to the sibling NoteBooks-Developers checkout's HEAD. To re-pin: update
 // DEVELOPERS_COMMIT to `git -C ../NoteBooks-Developers rev-parse HEAD` and re-run this suite.
-const DEVELOPERS_COMMIT = "39587b98eb37e0dd8fc13f03394ff2bc29bc3e6b";
+const DEVELOPERS_COMMIT = "f453749e0e37870e721e6cc4012a3da78db10800";
 const DEVELOPERS_API_ROOT = resolve(
   process.cwd(),
   "../NoteBooks-Developers/src/api/v1",
