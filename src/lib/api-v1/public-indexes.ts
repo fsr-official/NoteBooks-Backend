@@ -180,3 +180,34 @@ export function getPublicTreeIndex(group: string): Promise<PublicIndex<PublicFil
     `${group} file tree`,
   );
 }
+
+export interface PublicFileLink extends PublicFileRecord {
+  /** Ref used for the URLs: the commit sha when the index knows it, otherwise the branch. */
+  ref: string;
+  /** Direct link the frontend can fetch bytes from (raw.githubusercontent.com). */
+  rawUrl: string;
+  /** GitHub UI link to the file (github.com/<owner>/<repo>/blob/...). */
+  blobUrl: string;
+}
+
+export type PublicFileLinksIndex = PublicIndex<PublicFileLink>;
+
+function encodePathSegments(value: string): string {
+  return value.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+
+/** Decorates a validated tree entry with direct GitHub URLs for the Client to load. */
+export function linkForPublicFile(file: PublicFileRecord): PublicFileLink {
+  const slash = file.repository.indexOf("/");
+  const owner = file.repository.slice(0, slash);
+  const repo = file.repository.slice(slash + 1);
+  const ref = file.commitSha ?? file.branch;
+  const encodedRef = encodePathSegments(ref);
+  const encodedPath = encodePathSegments(file.filePath);
+  return {
+    ...file,
+    ref,
+    rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${encodedRef}/${encodedPath}`,
+    blobUrl: `https://github.com/${owner}/${repo}/blob/${encodedRef}/${encodedPath}`,
+  };
+}

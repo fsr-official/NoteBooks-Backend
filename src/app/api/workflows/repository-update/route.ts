@@ -5,6 +5,7 @@ import type { Redis } from "@upstash/redis";
 import { ApiFailure, withApiErrors } from "@/lib/api-v1/errors";
 import { getRedisClient } from "@/lib/api-v1/redis";
 import { findEnabledRepositories, syncRepositoryCommits } from "@/lib/repository-sync";
+import { rebuildManifests } from "@/lib/manifest-rebuild";
 import { isRepositoryUpdateJob } from "@/lib/repository-update-job";
 import { randomUUID } from "node:crypto";
 
@@ -129,10 +130,27 @@ export async function POST(request: Request): Promise<Response> {
         // Every target failed: signal QStash to retry (upserts are idempotent).
         throw new ApiFailure(502, "SERVICE_UNAVAILABLE", "All repository syncs failed.");
       }
+      // Refresh the public manifests only when new commits landed; the sync is
+      // idempotent, so a rebuild retry is safe. A failed rebuild keeps the
+      // last-good manifests per group, so retry rather than serve them as fresh.
+      let manifest: "rebuilt" | "skipped" = "skipped";
+      if (synced > 0) {
+        let report;
+        try {
+          report = await rebuildManifests();
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new ApiFailure(502, "SERVICE_UNAVAILABLE", `Repository sync succeeded but the manifest rebuild failed: ${detail}`);
+        }
+        if (!report.ok) {
+          throw new ApiFailure(502, "SERVICE_UNAVAILABLE", `Repository sync succeeded but the manifest rebuild failed: ${report.errors.join("; ") || "unknown error"}`);
+        }
+        manifest = "rebuilt";
+      }
       if (messageId) {
         await redis.set(DEDUP_KEY(messageId), "1", { ex: DEDUP_TTL_SECONDS }).catch(() => undefined);
       }
-      return jsonNoStore({ ok: true, repositories: targets.length, synced, failed: failed.length });
+      return jsonNoStore({ ok: true, repositories: targets.length, synced, failed: failed.length, manifest });
     } finally {
       await releaseSyncSlot(redis, slot).catch(() => undefined);
     }

@@ -9,6 +9,10 @@ const syncState = vi.hoisted(() => ({
   syncImpl: vi.fn(),
 }));
 
+const rebuildState = vi.hoisted(() => ({
+  rebuildImpl: vi.fn(),
+}));
+
 vi.mock("@/lib/api-v1/redis", () => ({
   getRedisClient: () => ({
     async get(key: string): Promise<string | null> {
@@ -62,7 +66,12 @@ vi.mock("@/lib/repository-sync", () => ({
   syncRepositoryCommits: vi.fn(async (target: unknown) => syncState.syncImpl(target)),
 }));
 
+vi.mock("@/lib/manifest-rebuild", () => ({
+  rebuildManifests: vi.fn(async () => rebuildState.rebuildImpl()),
+}));
+
 import { findEnabledRepositories, syncRepositoryCommits } from "@/lib/repository-sync";
+import { rebuildManifests } from "@/lib/manifest-rebuild";
 import { POST } from "@/app/api/workflows/repository-update/route";
 
 const VALID_SIGNATURE = "valid-signature";
@@ -110,6 +119,13 @@ function resetEnvironment(): void {
   vi.mocked(findEnabledRepositories).mockReset();
   syncState.syncImpl.mockReset();
   syncState.syncImpl.mockResolvedValue({ synced: true, commitsSynced: 1 });
+  rebuildState.rebuildImpl.mockReset();
+  rebuildState.rebuildImpl.mockResolvedValue({
+    ok: true,
+    groups: { commerce: "rebuilt" },
+    repositoriesIndex: "rebuilt",
+    errors: [],
+  });
   process.env.QSTASH_CURRENT_SIGNING_KEY = "current-sk";
   process.env.QSTASH_NEXT_SIGNING_KEY = "next-sk";
   process.env.REPOSITORY_UPDATE_WORKER_URL =
@@ -198,7 +214,7 @@ describe("repository update worker", () => {
       signatureRequest({ body: JSON.stringify(job), messageId: "msg-test-1" }),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, repositories: 1, synced: 3, failed: 0 });
+    expect(await response.json()).toEqual({ ok: true, repositories: 1, synced: 3, failed: 0, manifest: "rebuilt" });
     expect(sync).toHaveBeenCalledTimes(1);
     expect(redisState.values.get("notebooks:repo-sync:msg:msg-test-1")).toBe("1");
     expect(redisState.evalCalls.length).toBe(1);
@@ -246,7 +262,7 @@ describe("repository update worker", () => {
     );
     expect(response.status).toBe(200);
     const json = await response.json();
-    expect(json).toEqual({ ok: true, repositories: 2, synced: 1, failed: 1 });
+    expect(json).toEqual({ ok: true, repositories: 2, synced: 1, failed: 1, manifest: "rebuilt" });
     expect(redisState.values.get("notebooks:repo-sync:msg:msg-test-3")).toBe("1");
   });
 
@@ -260,5 +276,72 @@ describe("repository update worker", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, deduplicated: true });
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds the public manifests after a sync and reports rebuilt", async () => {
+    vi.mocked(findEnabledRepositories).mockResolvedValue([enabledTarget]);
+    const sync = vi.mocked(syncRepositoryCommits);
+    const rebuild = vi.mocked(rebuildManifests);
+    const response = await POST(signatureRequest({ body: JSON.stringify(job) }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      repositories: 1,
+      synced: 1,
+      failed: 0,
+      manifest: "rebuilt",
+    });
+    expect(rebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the manifest rebuild when no new commits were synced", async () => {
+    vi.mocked(findEnabledRepositories).mockResolvedValue([enabledTarget]);
+    syncState.syncImpl.mockResolvedValue({ synced: false, commitsSynced: 0 });
+    const rebuild = vi.mocked(rebuildManifests);
+    const response = await POST(signatureRequest({ body: JSON.stringify(job) }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      repositories: 1,
+      synced: 0,
+      failed: 0,
+      manifest: "skipped",
+    });
+    expect(rebuild).not.toHaveBeenCalled();
+  });
+
+  it("returns 502 when the manifest rebuild throws and does not write dedup", async () => {
+    vi.mocked(findEnabledRepositories).mockResolvedValue([enabledTarget]);
+    syncState.syncImpl.mockResolvedValue({ synced: true, commitsSynced: 2 });
+    vi.mocked(rebuildManifests).mockRejectedValue(new Error("raw.githubusercontent not reachable"));
+    const sync = vi.mocked(syncRepositoryCommits);
+    const rebuild = vi.mocked(rebuildManifests);
+    const response = await POST(
+      signatureRequest({ body: JSON.stringify(job), messageId: "msg-test-5" }),
+    );
+    expect(response.status).toBe(502);
+    const json = await response.json();
+    expect(json.error.code).toBe("SERVICE_UNAVAILABLE");
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(redisState.values.get("notebooks:repo-sync:msg:msg-test-5")).toBeUndefined();
+  });
+
+  it("returns 502 when the manifest rebuild reports failure and does not write dedup", async () => {
+    vi.mocked(findEnabledRepositories).mockResolvedValue([enabledTarget]);
+    syncState.syncImpl.mockResolvedValue({ synced: true, commitsSynced: 2 });
+    vi.mocked(rebuildManifests).mockResolvedValue({
+      ok: false,
+      groups: { science: "failed" },
+      repositoriesIndex: "rebuilt",
+      errors: ["manifest group science: No Git blob SHA for owner/repo@main/README.md"],
+    });
+    const response = await POST(
+      signatureRequest({ body: JSON.stringify(job), messageId: "msg-test-6" }),
+    );
+    expect(response.status).toBe(502);
+    const json = await response.json();
+    expect(json.error.code).toBe("SERVICE_UNAVAILABLE");
+    expect(redisState.values.get("notebooks:repo-sync:msg:msg-test-6")).toBeUndefined();
   });
 });
