@@ -8,7 +8,7 @@
 - Repo is **mid Supabase → Backend port**. Client is at `1c320c7` on `main`.
 - Untracked files at root (do NOT `git add -A`): `src/app/status/` (+ `page.module.css`), `src/lib/status/`, `AGENTS.md` (untracked — likely auto-generated), `supabase/migrations/20261217000000_github_notes_access.sql`. **Need an owner decision: commit as a separate commit or remove.** See Open items in the workspace plan.
 - Backend already has the GitHub OAuth/notes routes (`src/app/api/v1/auth/github/*`, `/api/v1/github/repos/*`, `/api/v1/github/notes/*`, `/api/v1/auth/captcha`, `/api/v1/feature-flags` from commit `2539195`).
-- Worker **implemented** 2026-12-25 (Path B, `agent/20261225-repo-reconciliation-qstash`, commit `2515194`): `POST /api/workflows/repository-update` verifies QStash signature, dedups redeliveries, 5-slot Redis semaphore (429 + `Retry-After: 30`), Octokit sync with `GITHUB_APP_TOKEN`, 502 when all targets fail so QStash retries. After a sync that landed new commits, the worker now also rebuilds the public manifests (`rebuildManifests()` in `src/lib/manifest-rebuild.ts`) before writing the dedup marker; a failed rebuild returns 502 so QStash retries, and last-good per-group manifests are kept. `/api/cron/repository-reconciliation` and `src/workflows/*` (Vercel Workflow) were **removed**. **Gap remaining: nothing enqueues jobs** — no GitHub webhook, no QStash Schedule, no admin trigger exists; the Client's enqueue layer has no callers. Decision needed before any E2E run. `vercel.ts` cron entry removed; `@workflow/*` deps dropped; `@upstash/qstash@^2.13.0` added. Merged to main and pushed 2026-12-25.
+- Worker **implemented** 2026-12-25 (Path B, `agent/20261225-repo-reconciliation-qstash`, commit `2515194`): `POST /api/workflows/repository-update` verifies QStash signature, dedups redeliveries, 5-slot Redis semaphore (429 + `Retry-After: 30`), Octokit sync with `GITHUB_APP_TOKEN`, 502 when all targets fail so QStash retries. After a sync that landed new commits, the worker also rebuilds the public manifests (`rebuildManifests()` in `src/lib/manifest-rebuild.ts`) before writing the dedup marker; a failed rebuild returns 502 so QStash retries, and last-good per-group manifests are kept. `/api/cron/repository-reconciliation` and `src/workflows/*` (Vercel Workflow) were **removed**. **Enqueuer wired**: `POST /api/webhooks/github` verifies the GitHub HMAC signature, handles push events only (other events acknowledged), enqueues one QStash job per enabled target (shard `repo-update-shard-0..4`, retries 5, content-based dedup id), returns 202. `vercel.ts` cron entry removed; `@workflow/*` deps dropped; `@upstash/qstash@^2.13.0` added. Merged to main and pushed 2026-12-25.
 
 ## Versions / pins
 
@@ -29,18 +29,20 @@ Env (from `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE
 ## E2E test playbook
 
 Prerequisites:
-- Supabase account exists (staging/isolated); migrations applied; `supabase/migrations/20261217000000_github_notes_access.sql` (untracked) landed or decision recorded — `/api/v1/github/*` is not usable end-to-end until it is.
+- Supabase account exists (staging/isolated); migrations applied — `supabase/migrations/20261217000000_github_notes_access.sql` decision recorded and **already applied to remote Supabase project** (tables `api_github_tokens`, `api_github_repos` exist with RLS; `/api/v1/github/*` usable end-to-end once enqueuer wired).
 - `pnpm install` → `pnpm test` → `pnpm typecheck` → `pnpm build` — record counts.
+- Enqueuer decided: **GitHub webhook → enqueue** (Client's `enqueueRepositoryUpdate`/`queueRepositoryUpdates` wired to GitHub webhook push events). Backend-side webhook wiring committed on `feat/backend-github-webhook-enqueuer` (a73d117): `POST /api/webhooks/github` verifies GitHub push HMAC signatures, parses push payloads, finds enabled repos, enqueues one QStash job per target.
 
 Smoke (curl, against the running instance):
 - Public: `GET /api/v1/health`, `/api/v1/version`, `/api/v1/catalog`, `/api/v1/public-content` (cached).
-- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`.
+- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`. **Blocked: no disposable test user exists in backend Supabase auth.**
 - GitHub routes (after migration landed + disposable GitHub app): `/api/v1/github/oauth/url` → callback → `/api/v1/github/repos` → `/api/v1/github/notes/[owner]/[repo]`.
-- Confirm CORS allowlist rejects unknown origins; confirm rate limits trigger per client.
+- Confirm CORS allowlist rejects unknown origins — **RESOLVED**: production `CORS_ALLOWED_ORIGINS` = `https://notebooks-client.vercel.app,http://localhost:3127`.
+- Confirm rate limits trigger per client.
 
 Contract check (every E2E run): compare `src/app/api/v1/**/route.ts` route inventory and each route's response shape against `../plans/backend-contract.md` and `NoteBooks-Developers/src/api/v1/openapi.json`. Note mismatches in the Verification log.
 
-Supabase section (deferred to a later session — stub): `supabase migration list` → `supabase test db` → migration `20261217000000_github_notes_access.sql` → verify `/api/v1/github/*`. Use Supabase MCP tools only after explicit go-ahead.
+Supabase section: `supabase migration list` → `supabase test db` → migration `20261217000000_github_notes_access.sql` → verify `/api/v1/github/*`. Use Supabase MCP tools only after explicit go-ahead. Migration `20261217000000_github_notes_access.sql` already applied to remote project; local file remains untracked (owner decision: commit or remove).
 
 ## Upgrade playbook
 
@@ -58,6 +60,8 @@ Supabase section (deferred to a later session — stub): `supabase migration lis
 | 2026-12-25 | `pnpm typecheck` | clean (`tsc --noEmit`, exit 0) | fixed pre-existing supabase-js 2.120 type errors (auth-ops.ts, all `requireUserBearer` call sites, oauth/callback narrowing) |
 | 2026-12-25 | `pnpm test` | **180/180 pass** (16 files) | new `GET /api/v1/public-indexes/{group}/links` — tree entries decorated with `ref` (commitSha else branch), `rawUrl` (raw.githubusercontent.com), `blobUrl`; scope `read:catalog`; uncommitted on `main` |
 | 2026-12-25 | `pnpm test` | **184/184 pass** (16 files) | worker now calls `rebuildManifests()` after a sync that landed commits (skipped when 0 synced); rebuild failure → 502, no dedup marker, last-good manifests kept; 4 new worker tests |
-| 2026-12-26 | `pnpm test` | **194/194 pass** (17 files) | new `test/api-v1/manifest-rebuild.test.ts` (10 tests: group + repository index rebuild, html gating by mdx_styled_rendering, last-good manifest kept on group failure, git-tree sha backfill, truncated tree rejection, path-escape rejection, supabase failure, repo/branch dedup) |
+| 2026-12-26 | `pnpm test` | **208/208 pass** (18 files) | adds `test/api-v1/webhook-github.test.ts` (14 tests: signature verification, event gating, push-payload validation, QStash enqueue per target, dedup id stability/variance) |
+| 2026-12-26 | `pnpm typecheck` | clean (`tsc --noEmit`, exit 0) | includes `src/app/api/webhooks/github/route.ts` |
+| 2026-12-26 | `pnpm build` | clean (exit 0) | `/api/webhooks/github` and `/api/workflows/repository-update` both build as server functions |
 | 2026-12-25 | `pnpm typecheck` | clean | route + lib (`linkForPublicFile`) typecheck |
-| 2026-12-25 | live deploy | **not run** | branch not merged/pushed; nothing enqueues jobs yet — enqueuer decision pending; see `../plans/repository-reconciliation.md` |
+| 2026-12-25 | live deploy | **not run** | enqueuer committed on `feat/backend-github-webhook-enqueuer` (a73d117); 208/208 tests pass, typecheck clean, build green; see `../plans/repository-reconciliation.md` for Phase 4 status |
