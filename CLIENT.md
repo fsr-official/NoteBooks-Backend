@@ -27,19 +27,17 @@ Auth: requires a linked GitHub account (`/api/v1/github/oauth/url` flow) and a c
 - Requires env: `GITHUB_WEBHOOK_SECRET`, `APP_BASE_URL`
 - GitHub webhook config: `content_type: "json"`, `secret: GITHUB_WEBHOOK_SECRET`, `insecure_ssl: "0"`, `events: ["push"]`, `active: true`
 
-### 2. Client → backend enqueue endpoint (client trigger, not yet wired)
+### 2. Client → backend enqueue endpoint (client trigger, complete)
 
-The Client must NOT post directly to QStash. Enqueueing goes through a backend endpoint so `QSTASH_TOKEN` never leaves the backend and every job is authenticated and scoped to the caller's linked repositories.
+The Client posts to `POST /api/v1/github/repos/[owner]/[repo]/enqueue` on this backend — never directly to QStash. `QSTASH_TOKEN` never leaves the backend and every job is authenticated and scoped to the caller's linked repositories.
 
+- Route: `POST /api/v1/github/repos/[owner]/[repo]/enqueue` (`src/app/api/v1/github/repos/[owner]/[repo]/enqueue/route.ts`)
 - Worker: `POST /api/workflows/repository-update` (this backend)
-- Client enqueue call: `POST /api/v1/github/repos/[owner]/[repo]/enqueue` (this backend)
 - Auth: `withClientAuthentication(["user:data"])` + `requireUserBearer` — the caller must be signed in and have the repo enabled
-- Backend checks `findEnabledRepositories(owner, repo, branch)` before enqueuing — only enabled repos are accepted
+- Backend checks `api_github_repos` (per-user enabled) and `findEnabledRepositories(owner, repo, branch)` (global sync catalog) before enqueuing
 - Enqueues to shards `repo-update-shard-0..4`, retries 5, dedup id keyed on `repo/branch/identity`, identity `source: "admin"` (UUID requestId) with `requestedBy` = user ID
 - Requires Client env: `NEXT_PUBLIC_NOTEBOOKS_API_BASE_URL` only — no QStash secrets
 - Requires Backend env: `QSTASH_TOKEN`, `REPOSITORY_UPDATE_WORKER_URL` (or `APP_BASE_URL`) — same as the webhook path
-
-The manual `repos:enqueue` script and the admin enqueue page are no longer the recommended trigger; they should call the backend endpoint instead. The Client should not embed `QSTASH_TOKEN` or the worker URL.
 
 ## Contract this backend enforces on enqueued jobs
 
@@ -54,10 +52,9 @@ Jobs failing validation are not enqueued. QStash redeliveries are deduped by mes
 
 ## What still needs wiring (Phase 4 open item)
 
-1. **Backend enqueue endpoint** — Add `POST /api/v1/github/repos/[owner]/[repo]/enqueue` on this backend: `withClientAuthentication(["user:data"])` + `requireUserBearer`, verify `findEnabledRepositories(owner, repo, branch)`, enqueue to QStash with identity `source: "admin"` (UUID requestId) and `requestedBy` = user ID. Shares QStash logic with `src/app/api/webhooks/github/route.ts`.
+1. **Client app callers** — Wire `POST /api/v1/github/repos/[owner]/[repo]/enqueue` into actual app flows (e.g., a "Reconcile now" button next to each repo in `GitHubRepoPicker`). Remove any direct QStash usage from the Client.
 2. **Register webhooks** — For each tracked repository, call `POST /api/v1/github/repos/[owner]/[repo]/webhook` (after linking a GitHub account via OAuth) to register the backend webhook with GitHub. GitHub will then send `push` events to `POST /api/webhooks/github`, which enqueues reconciliation jobs automatically.
-3. **Client app callers** — Wire `POST /api/v1/github/repos/[owner]/[repo]/enqueue` into actual app flows (e.g., a "Reconcile now" button next to each repo in `GitHubRepoPicker`). Remove any direct QStash usage from the Client.
-4. **QStash Schedule / cron** — Optional periodic reconciliation trigger.
+3. **QStash Schedule / cron** — Optional periodic reconciliation trigger.
 
 Until at least one of these exists, reconciliation jobs are only enqueued manually via `pnpm repos:enqueue` or by GitHub pushes hitting `POST /api/webhooks/github` (after the GitHub repo webhook is registered with `GITHUB_WEBHOOK_SECRET` and pointed at this backend).
 
@@ -74,6 +71,6 @@ Until at least one of these exists, reconciliation jobs are only enqueued manual
 
 ## Related files
 
-- Backend: `src/app/api/webhooks/github/route.ts`, `src/app/api/workflows/repository-update/route.ts`, `src/lib/repository-sync.ts`, `src/lib/manifest-rebuild.ts`
+- Backend: `src/app/api/webhooks/github/route.ts`, `src/app/api/workflows/repository-update/route.ts`, `src/app/api/v1/github/repos/[owner]/[repo]/enqueue/route.ts`, `src/lib/repository-sync.ts`, `src/lib/manifest-rebuild.ts`
 - Client: `src/lib/repository-update-identity.ts`, `src/lib/repository-queue-shards.ts`, `scripts/enqueue-repository-updates.ts`
 - Playbook: `PLAN.md` (E2E test playbook, Enqueuer section)
