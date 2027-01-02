@@ -1,6 +1,5 @@
 import "server-only";
 
-import { ApiFailure } from "@/lib/api-v1/errors";
 import { revokeRepository } from "@/lib/api-v1/admin-repositories";
 import { handleCorsPreflight } from "@/lib/auth/cors";
 import { requireAdminBearer } from "@/lib/auth/authorization";

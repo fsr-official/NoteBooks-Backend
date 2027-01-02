@@ -39,10 +39,6 @@ type MaskedRepo = {
   updated_at: string;
 };
 
-function maskWebhookSecret(secret: string): string {
-  return secret.length > 8 ? `${secret.slice(0, 4)}****${secret.slice(-4)}` : "****";
-}
-
 function formatRepo(row: RepoRow): MaskedRepo {
   return {
     id: row.id,
@@ -67,7 +63,10 @@ async function getRepoRow(repoId: string): Promise<RepoRow | null> {
   } catch {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
   }
-  if (result.error || result.data === null) return null;
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
+  }
+  if (result.data === null) return null;
   return result.data as unknown as RepoRow;
 }
 
@@ -89,7 +88,10 @@ async function findEnabledSecret(repoPath: string, branch: string): Promise<{
   } catch {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
   }
-  if (result.error || result.data === null) return null;
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
+  }
+  if (result.data === null) return null;
   return {
     id: result.data.id,
     repo_path: result.data.repo_path,
@@ -120,18 +122,25 @@ type RepositoryCreate = {
   branch: string;
 }
 
+const ALLOWED_CREATE_KEYS = new Set(["name", "repo_path", "branch"]);
+
 export function parseRepositoryCreate(value: unknown): RepositoryCreate {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalidBody();
   const obj = value as Record<string, unknown>;
-  if (Object.keys(obj).length !== 3) throw invalidBody();
+  const keys = Object.keys(obj);
+  if (keys.length < 2 || keys.length > 3) throw invalidBody();
+  if (keys.some((key) => !ALLOWED_CREATE_KEYS.has(key))) throw invalidBody();
+  if (typeof obj.name !== "string") throw invalidBody();
+  if (typeof obj.repo_path !== "string") throw invalidBody();
   const name = obj.name;
   const repoPath = obj.repo_path;
-  const branch = obj.branch ?? "main";
   if (typeof name !== "string" || name.trim().length < 1 || name.length > 100 || !REPO_NAME_PATTERN.test(name.trim())) throw invalidBody();
   if (typeof repoPath !== "string" || !REPO_PATH_PATTERN.test(repoPath)) throw invalidBody();
-  const branchValue = typeof branch === "string" && branch.trim().length >= 1 ? branch.trim() : "main";
-  if (!BRANCH_PATTERN.test(branchValue)) throw invalidBody();
-  return { name: name.trim(), repo_path: repoPath, branch: branchValue };
+  const branchValue = obj.branch === undefined ? "main" : obj.branch;
+  if (typeof branchValue !== "string") throw invalidBody();
+  const branchTrimmed = branchValue.trim();
+  if (branchTrimmed.length < 1 || !BRANCH_PATTERN.test(branchTrimmed)) throw invalidBody();
+  return { name: name.trim(), repo_path: repoPath, branch: branchTrimmed };
 }
 
 function generateWebhookSecret(): string {
@@ -202,7 +211,10 @@ export async function revokeRepository(repoId: string): Promise<void> {
   } catch {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
   }
-  if (result.error) throw repoNotFound();
+  if (result.error) {
+    if (result.error.code === "PGRST116") throw repoNotFound();
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
+  }
 }
 
 type WebhookSecretLookup = {
@@ -241,7 +253,10 @@ export async function findWebhookSecretState(
   } catch {
     throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
   }
-  if (result.error || result.data === null) return null;
+  if (result.error) {
+    throw new ApiFailure(503, "SERVICE_UNAVAILABLE", "The repository registry is unavailable.");
+  }
+  if (result.data === null) return null;
   return {
     id: result.data.id,
     webhook_secret: result.data.webhook_secret,
