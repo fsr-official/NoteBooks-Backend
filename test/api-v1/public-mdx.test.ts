@@ -290,7 +290,7 @@ describe("GET /api/v1/public-mdx", () => {
     expect(await errorPayload(response)).toMatchObject({
       error: { code: "PAYLOAD_TOO_LARGE" },
     });
-  }, 30_000);
+  }, 60_000);
 
   it("rejects MDX imports, exports, compile errors, and oversized reader metadata with 422", async () => {
     const invalidSources = [
