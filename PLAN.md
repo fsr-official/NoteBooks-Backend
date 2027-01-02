@@ -65,3 +65,5 @@ Supabase section: `supabase migration list` → `supabase test db` → migration
 | 2026-12-26 | `pnpm build` | clean (exit 0) | `/api/webhooks/github` and `/api/workflows/repository-update` both build as server functions |
 | 2026-12-25 | `pnpm typecheck` | clean | route + lib (`linkForPublicFile`) typecheck |
 | 2026-12-25 | live deploy | **not run** | enqueuer committed on `feat/backend-github-webhook-enqueuer` (a73d117); 208/208 tests pass, typecheck clean, build green; see `../plans/repository-reconciliation.md` for Phase 4 status |
+| 2027-01-02 | `pnpm test` | **217/217 pass** (18 files) | new `test/api-v1/webhooks-github.test.ts` (12 tests: per-repo HMAC secret + commit-SHA diff route); admin-repositories fixes (503 on registry error, blank-branch 422, 27 route/unit tests) — commits `33daa17`, `af41abb`; MDX 8 MiB HTML-output test timeout bumped 30s → 60s (known flake) |
+| 2027-01-02 | `pnpm typecheck` | clean | and `github_webhook_secrets` migration verified live on remote Supabase (2027-01-02) |
