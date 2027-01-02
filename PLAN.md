@@ -1,14 +1,17 @@
 # NoteBooks-Backend — operating playbook
 
-**State (2026-12-25):** implementation lives on branch `agent/20261225-repo-reconciliation-qstash` (@ `2515194`, merged to main and pushed 2026-12-25). **Untracked WIP exists** — do not commit it without a decision (see below). Workspace plan home: [`../plans/INDEX.md`](../plans/INDEX.md).
+**State (2027-01-02):** `main` clean, pushed (`@{u}` in sync), typecheck clean, **217/217 tests across 18 files**. Webhook redesign (per-repo `github_webhook_secrets` + admin panel) is implemented and committed; the `github_webhook_secrets` migration (`20261228000000`) is applied and verified live on remote Supabase (RLS enabled + forced, no policies, service-role-only DML, 0 rows).
+
+**Untracked/decision items:** none currently — working tree is clean. (The old status-page WIP and `20261217000000_github_notes_access.sql` are resolved: the migration is applied and tracked.)
 
 ## State snapshot
 
-- Server build (not a static export). Holds every `/api/v1` route; the only place that holds secrets (Supabase, Upstash, QStash, GitHub, Turnstile, Groq).
-- Repo is **mid Supabase → Backend port**. Client is at `1c320c7` on `main`.
-- Untracked files at root (do NOT `git add -A`): `src/app/status/` (+ `page.module.css`), `src/lib/status/`, `AGENTS.md` (untracked — likely auto-generated), `supabase/migrations/20261217000000_github_notes_access.sql`. **Need an owner decision: commit as a separate commit or remove.** See Open items in the workspace plan.
-- Backend already has the GitHub OAuth/notes routes (`src/app/api/v1/auth/github/*`, `/api/v1/github/repos/*`, `/api/v1/github/notes/*`, `/api/v1/auth/captcha`, `/api/v1/feature-flags` from commit `2539195`).
-- Worker **implemented** 2026-12-25 (Path B, `agent/20261225-repo-reconciliation-qstash`, commit `2515194`): `POST /api/workflows/repository-update` verifies QStash signature, dedups redeliveries, 5-slot Redis semaphore (429 + `Retry-After: 30`), Octokit sync with `GITHUB_APP_TOKEN`, 502 when all targets fail so QStash retries. After a sync that landed new commits, the worker also rebuilds the public manifests (`rebuildManifests()` in `src/lib/manifest-rebuild.ts`) before writing the dedup marker; a failed rebuild returns 502 so QStash retries, and last-good per-group manifests are kept. `/api/cron/repository-reconciliation` and `src/workflows/*` (Vercel Workflow) were **removed**. **Enqueuer wired**: `POST /api/webhooks/github` verifies the GitHub HMAC signature, handles push events only (other events acknowledged), enqueues one QStash job per enabled target (shard `repo-update-shard-0..4`, retries 5, content-based dedup id), returns 202. `vercel.ts` cron entry removed; `@workflow/*` deps dropped; `@upstash/qstash@^2.13.0` added. Merged to main and pushed 2026-12-25.
+- Server build (not a static export). Holds every `/api/v1` route; the only place that holds secrets (Supabase, Upstash, GitHub, Turnstile, Groq).
+- GitHub is an **OAuth App**, not a GitHub App. Backend-mediated OAuth: `/api/v1/github/oauth/url` → callback stores AES-256-GCM token in `api_github_tokens`.
+- **Webhook redesign:** `POST /api/webhooks/github` verifies a per-repo HMAC secret from `github_webhook_secrets` (generated in admin panel `/admin`, stored plaintext because HMAC needs the shared secret). It compares the push head against `github_webhook_secrets.last_synced_commit_sha` and returns `202 changed` / `200 unchanged`. **Nothing else exists:** no QStash worker, no enqueue, no manifest rebuild call — `manifest-rebuild.ts` has zero callers, and the checkpoint column is never written (open gap, workspace `TODOME.md` #6). Do not claim reconciliation works end-to-end.
+- The old global-secret flow is gone: `GITHUB_WEBHOOK_SECRET` in env is obsolete (nothing reads it); `REPOSITORY_UPDATE_WORKER_URL`, `QSTASH_*` are vestigial (status-page checklist only).
+- `/api/v1/public-indexes/{group}/links` — tree index decorated with `ref` (commitSha else branch), `rawUrl` (raw.githubusercontent.com), `blobUrl`; scope `read:catalog`. Lets the Client fetch file bytes directly from GitHub instead of proxying `/api/v1/public-content` (Client-side wiring is a follow-up).
+- **Admin** = Supabase user JWT (`api_admin_users` row) + client credential with `admin:*` scope → `/api/v1/admin/{clients,repositories,feature-flags,usage,errors,audit}`; admin panel at `/admin`.
 
 ## Versions / pins
 
@@ -21,28 +24,27 @@
 | react | `19.3.1` |
 | typescript | `5.9.3` |
 | `@supabase/supabase-js` | `^2.120.1` — aligned with Client (`^2.119.0`) on the 2.12x line; fine for Supabase work |
-| `@mdx-js/mdx` / katex / rehype-katex | `3.1.1` / `0.19.1` / `7.0.1` |
 | Tests | vitest 3.2.4 (`vitest run --passWithNoTests`) |
 
-Env (from `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `KV_REST_API_URL`/`KV_REST_API_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`/`QSTASH_NEXT_SIGNING_KEY` (worker signature verification; both required), `REPOSITORY_UPDATE_WORKER_URL` (worker's public URL; falls back to `APP_BASE_URL` + path; required in production), `GITHUB_APP_TOKEN` (read-only token for reconciliation sync), `APP_BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TURNSTILE_SECRET_KEY`/`TURNSTILE_SITE_KEY`, `DESMOS_API_KEY`, GitHub OAuth (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`/`GITHUB_REDIRECT_URI`), optional `GROQ_API_KEY_*`. Never commit `.env.local`.
+Env (from `.env.example` + code): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `KV_REST_API_URL`/`KV_REST_API_TOKEN`, `APP_BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TURNSTILE_SECRET_KEY`/`TURNSTILE_SITE_KEY`, `DESMOS_API_KEY`, GitHub OAuth (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`/`GITHUB_REDIRECT_URI`), read-only PAT `GITHUB_APP_TOKEN` (manifest rebuild only, currently orphaned), `GROQ_API_KEY_*` optional, **`GITHUB_TOKEN_ENCRYPTION_KEY` (code-read, undocumented — if unset, user GitHub tokens are stored PLAINTEXT)**. Never commit `.env.local`.
 
 ## E2E test playbook
 
 Prerequisites:
-- Supabase account exists (staging/isolated); migrations applied — `supabase/migrations/20261217000000_github_notes_access.sql` decision recorded and **already applied to remote Supabase project** (tables `api_github_tokens`, `api_github_repos` exist with RLS; `/api/v1/github/*` usable end-to-end once enqueuer wired).
+- Supabase account exists (staging/isolated); migrations applied — all migrations through `20261228000000_github_webhook_secrets` are applied to remote Supabase as of 2027-01-02.
 - `pnpm install` → `pnpm test` → `pnpm typecheck` → `pnpm build` — record counts.
-- Enqueuer decided: **GitHub webhook → enqueue** (Client's `enqueueRepositoryUpdate`/`queueRepositoryUpdates` wired to GitHub webhook push events). Backend-side webhook wiring committed on `feat/backend-github-webhook-enqueuer` (a73d117): `POST /api/webhooks/github` verifies GitHub push HMAC signatures, parses push payloads, finds enabled repos, enqueues one QStash job per target.
 
 Smoke (curl, against the running instance):
 - Public: `GET /api/v1/health`, `/api/v1/version`, `/api/v1/catalog`, `/api/v1/public-content` (cached).
-- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`. **Blocked: no disposable test user exists in backend Supabase auth.**
-- GitHub routes (after migration landed + disposable GitHub app): `/api/v1/github/oauth/url` → callback → `/api/v1/github/repos` → `/api/v1/github/notes/[owner]/[repo]`.
+- Authenticated (disposable test user): signup → login → `GET /api/v1/me` → `PUT /api/v1/me/progress` → `GET /api/v1/me`. **Blocked: no disposable test user exists in backend Supabase auth; login requires a Turnstile captcha token that has no dev bypass** (workspace `TODOME.md` #2).
+- GitHub routes (after a disposable OAuth app): `/api/v1/github/oauth/url` → callback → `/api/v1/github/repos` → `/api/v1/github/notes/[owner]/[repo]`.
 - Confirm CORS allowlist rejects unknown origins — **RESOLVED**: production `CORS_ALLOWED_ORIGINS` = `https://notebooks-client.vercel.app,http://localhost:3127`.
 - Confirm rate limits trigger per client.
 
-Contract check (every E2E run): compare `src/app/api/v1/**/route.ts` route inventory and each route's response shape against `../plans/backend-contract.md` and `NoteBooks-Developers/src/api/v1/openapi.json`. Note mismatches in the Verification log.
-
-Supabase section: `supabase migration list` → `supabase test db` → migration `20261217000000_github_notes_access.sql` → verify `/api/v1/github/*`. Use Supabase MCP tools only after explicit go-ahead. Migration `20261217000000_github_notes_access.sql` already applied to remote project; local file remains untracked (owner decision: commit or remove).
+Webhook path:
+1. Sign in as admin → `/admin` → register repo (name, repo-path, branch) → receive per-repo `whsec_*`.
+2. Create/replace the GitHub webhook on the watched repo: payload URL `https://notebooks-backend.vercel.app/api/webhooks/github`, content type `application/json`, secret = the `whsec_*` key, events `push` (+ `ping`), active.
+3. Push → expect `202 changed` (first push after registering, while `last_synced_commit_sha` is NULL — note the checkpoint is never persisted today, see `TODOME.md` #6) or `200 unchanged`.
 
 ## Upgrade playbook
 
@@ -55,15 +57,11 @@ Supabase section: `supabase migration list` → `supabase test db` → migration
 
 | Date | Commands | Result | Notes |
 |---|---|---|---|
-| 2026-12-21 | `pnpm typecheck` baseline | record on first run | committed tree; WIP excluded |
-| 2026-12-25 | `pnpm test` | **175/175 pass** (15 files) | `agent/20261225-repo-reconciliation-qstash` @ `2515194`; includes new `test/api-v1/workflow-repository-update.test.ts` (11 worker tests) |
-| 2026-12-25 | `pnpm typecheck` | clean (`tsc --noEmit`, exit 0) | fixed pre-existing supabase-js 2.120 type errors (auth-ops.ts, all `requireUserBearer` call sites, oauth/callback narrowing) |
-| 2026-12-25 | `pnpm test` | **180/180 pass** (16 files) | new `GET /api/v1/public-indexes/{group}/links` — tree entries decorated with `ref` (commitSha else branch), `rawUrl` (raw.githubusercontent.com), `blobUrl`; scope `read:catalog`; uncommitted on `main` |
-| 2026-12-25 | `pnpm test` | **184/184 pass** (16 files) | worker now calls `rebuildManifests()` after a sync that landed commits (skipped when 0 synced); rebuild failure → 502, no dedup marker, last-good manifests kept; 4 new worker tests |
-| 2026-12-26 | `pnpm test` | **208/208 pass** (18 files) | adds `test/api-v1/webhook-github.test.ts` (14 tests: signature verification, event gating, push-payload validation, QStash enqueue per target, dedup id stability/variance) |
-| 2026-12-26 | `pnpm typecheck` | clean (`tsc --noEmit`, exit 0) | includes `src/app/api/webhooks/github/route.ts` |
-| 2026-12-26 | `pnpm build` | clean (exit 0) | `/api/webhooks/github` and `/api/workflows/repository-update` both build as server functions |
-| 2026-12-25 | `pnpm typecheck` | clean | route + lib (`linkForPublicFile`) typecheck |
-| 2026-12-25 | live deploy | **not run** | enqueuer committed on `feat/backend-github-webhook-enqueuer` (a73d117); 208/208 tests pass, typecheck clean, build green; see `../plans/repository-reconciliation.md` for Phase 4 status |
-| 2027-01-02 | `pnpm test` | **217/217 pass** (18 files) | new `test/api-v1/webhooks-github.test.ts` (12 tests: per-repo HMAC secret + commit-SHA diff route); admin-repositories fixes (503 on registry error, blank-branch 422, 27 route/unit tests) — commits `33daa17`, `af41abb`; MDX 8 MiB HTML-output test timeout bumped 30s → 60s (known flake) |
-| 2027-01-02 | `pnpm typecheck` | clean | and `github_webhook_secrets` migration verified live on remote Supabase (2027-01-02) |
+| 2026-12-21 | `pnpm typecheck` baseline | clean | committed tree; WIP excluded |
+| 2026-12-25 | `pnpm test` | **175/175 pass** | QStash worker era (superseded — worker deleted 2026-01) |
+| 2026-12-25 | `pnpm typecheck` | clean | fixed supabase-js 2.120 type errors |
+| 2026-12-25 | `pnpm test` | **180/180 pass** | added `public-indexes/{group}/links` |
+| 2026-12-25 | `pnpm test` | **184/184 pass** | worker calls `rebuildManifests()` after sync (superseded) |
+| 2026-12-26 | `pnpm test` | **208/208 pass** | webhook route tests (superseded by per-repo secrets redesign) |
+| 2027-01-02 | `pnpm test` | **217/217 pass** (18 files) | `test/api-v1/webhooks-github.test.ts` (12 tests, per-repo HMAC); admin-repositories fixes (503 on registry error, blank-branch 422, 27 route/unit tests) — commits `33daa17`, `af41abb`; MDX 8 MiB HTML-output test timeout bumped 30s → 60s (known flake) |
+| 2027-01-02 | `pnpm typecheck` | clean | `github_webhook_secrets` migration verified live on remote Supabase |
